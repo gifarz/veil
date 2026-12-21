@@ -36,6 +36,8 @@ contract VeilMarketV2 is VeilZamaConfig, ReentrancyGuard {
     uint8 public constant MAX_OUTCOMES = 8;
     uint32 public constant MIN_ALLOWED_BATCH_SIZE = 3;
     uint64 public constant EMERGENCY_CANCEL_GRACE = 7 days;
+    /// @notice Maximum allowed age for a Chainlink price answer (tighten per feed on mainnet).
+    uint256 public constant MAX_ORACLE_AGE = 2 hours;
 
     enum MarketStatus {
         Open,
@@ -421,7 +423,12 @@ contract VeilMarketV2 is VeilZamaConfig, ReentrancyGuard {
 
         (, int256 price, , uint256 updatedAt, ) = IChainlinkAggregatorV3(m.priceFeed)
             .latestRoundData();
-        if (price <= 0 || updatedAt == 0 || updatedAt > block.timestamp) {
+        if (
+            price <= 0 ||
+            updatedAt == 0 ||
+            updatedAt > block.timestamp ||
+            block.timestamp - updatedAt > MAX_ORACLE_AGE
+        ) {
             revert StaleOrInvalidOraclePrice();
         }
 

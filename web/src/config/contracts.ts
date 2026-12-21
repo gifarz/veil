@@ -84,3 +84,9 @@ export function shortHandle(h: string): string {
 export function bscScanAddress(addr: string): string {
   return `https://testnet.bscscan.com/address/${addr}`;
 }
+
+export function bscScanTx(txHash: string): string {
+  return `https://testnet.bscscan.com/tx/${txHash}`;
+}
+
+export const BSC_TESTNET_FAUCET_URL = "https://www.bnbchain.org/en/testnet-faucet";

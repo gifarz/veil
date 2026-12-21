@@ -1,5 +1,11 @@
-import { ONE_USDC, ADDRESSES } from "../config/contracts";
-import type { MarketData, PositionHandles, DecryptedPosition } from "../types";
+import { ONE_USDC, ADDRESSES, shortAddr } from "../config/contracts";
+import type {
+  MarketData,
+  MarketEventItem,
+  OddsSnapshotPoint,
+  PositionHandles,
+  DecryptedPosition,
+} from "../types";
 
 function fakeHandle(tag: string, seed: number): string {
   let hash = 2166136261;
@@ -26,6 +32,8 @@ export interface SimMarketInternal extends MarketData {
   frozenSnapshotPools: bigint[];
   frozenSettlementPools: bigint[];
   positions: Record<string, SimPositionInternal>;
+  simEvents: MarketEventItem[];
+  simSnapshots: OddsSnapshotPoint[];
 }
 
 export interface SimState {
@@ -77,6 +85,15 @@ export function createInitialSimState(): SimState {
         frozenSnapshotPools: [180n * ONE_USDC, 420n * ONE_USDC, 260n * ONE_USDC, 140n * ONE_USDC],
         frozenSettlementPools: [0n, 0n, 0n, 0n],
         positions: {},
+        simSnapshots: [
+          { betCount: 3, pools: [180n * ONE_USDC, 420n * ONE_USDC, 260n * ONE_USDC, 140n * ONE_USDC] },
+        ],
+        simEvents: [
+          { id: "s0-5", marketId: 0, kind: "bet", actor: "0x7f3a0000000000000000000000000000000091c2", summary: "0x7f3a…91c2 placed a sealed trade", detail: "2 of 3 in batch • trade #5" },
+          { id: "s0-4", marketId: 0, kind: "bet", actor: "0x44c10000000000000000000000000000000028ab", summary: "0x44c1…28ab placed a sealed trade", detail: "1 of 3 in batch • trade #4" },
+          { id: "s0-snap", marketId: 0, kind: "snapshot", summary: "Batch revealed: odds updated", detail: "Aggregate snapshot after trade #3" },
+          { id: "s0-3", marketId: 0, kind: "bet", actor: "0x91e2000000000000000000000000000000000a44", summary: "0x91e2…0a44 placed a sealed trade", detail: "3 of 3 in batch • trade #3" },
+        ],
       },
       {
         id: 1,
@@ -106,6 +123,10 @@ export function createInitialSimState(): SimState {
         frozenSnapshotPools: [0n, 0n],
         frozenSettlementPools: [0n, 0n],
         positions: {},
+        simSnapshots: [],
+        simEvents: [
+          { id: "s1-3", marketId: 1, kind: "bet", actor: "0x2a8800000000000000000000000000000000d912", summary: "0x2a88…d912 placed a sealed trade", detail: "3 of 3 in batch • ready to reveal" },
+        ],
       },
       {
         id: 2,
@@ -135,6 +156,13 @@ export function createInitialSimState(): SimState {
         frozenSnapshotPools: [520n * ONE_USDC, 260n * ONE_USDC, 140n * ONE_USDC, 80n * ONE_USDC],
         frozenSettlementPools: [0n, 0n, 0n, 0n],
         positions: {},
+        simSnapshots: [
+          { betCount: 3, pools: [520n * ONE_USDC, 260n * ONE_USDC, 140n * ONE_USDC, 80n * ONE_USDC] },
+        ],
+        simEvents: [
+          { id: "s2-4", marketId: 2, kind: "bet", actor: "0x55d0000000000000000000000000000000001c7b", summary: "0x55d0…1c7b placed a sealed trade", detail: "1 of 3 in batch • trade #4" },
+          { id: "s2-snap", marketId: 2, kind: "snapshot", summary: "Batch revealed: odds updated", detail: "Aggregate snapshot after trade #3" },
+        ],
       },
     ],
   };
@@ -188,11 +216,22 @@ export function simPlaceBet(
     const nextHandles = prev.stakeHandles.map((_, i) =>
       fakeHandle(`m${marketId}-o${i}`, m.totalBetCount + 1)
     );
+    const nextTotal = m.totalBetCount + 1;
+    const nextSince = m.betsSinceSnapshot + 1;
+    const evt: MarketEventItem = {
+      id: `sim-bet-${marketId}-${nextTotal}-${Date.now()}`,
+      marketId,
+      kind: "bet",
+      actor: state.userAddress,
+      summary: `${shortAddr(state.userAddress)} placed a sealed trade`,
+      detail: `${nextSince} of ${m.minBatchSize} in batch • trade #${nextTotal}`,
+    };
     return {
       ...m,
       livePools: nextPools,
-      totalBetCount: m.totalBetCount + 1,
-      betsSinceSnapshot: m.betsSinceSnapshot + 1,
+      totalBetCount: nextTotal,
+      betsSinceSnapshot: nextSince,
+      simEvents: [evt, ...m.simEvents].slice(0, 30),
       positions: {
         ...m.positions,
         [state.userAddress]: {
@@ -243,11 +282,23 @@ export function simFinalizeSnapshot(state: SimState, marketId: number): SimState
     ...state,
     markets: state.markets.map((m) => {
       if (m.id !== marketId) return m;
+      const evt: MarketEventItem = {
+        id: `sim-snap-${marketId}-${m.lastSnapshotBetCount}-${Date.now()}`,
+        marketId,
+        kind: "snapshot",
+        summary: "Batch revealed: odds updated",
+        detail: `Aggregate snapshot after trade #${m.lastSnapshotBetCount}`,
+      };
       return {
         ...m,
         snapshotPending: false,
         publicSnapshotPools: [...m.frozenSnapshotPools],
         lastSnapshotAt: Math.floor(Date.now() / 1000),
+        simSnapshots: [
+          ...m.simSnapshots,
+          { betCount: m.lastSnapshotBetCount, pools: [...m.frozenSnapshotPools] },
+        ],
+        simEvents: [evt, ...m.simEvents].slice(0, 30),
       };
     }),
   };
@@ -292,20 +343,46 @@ export function simResolve(
 export function simFinalizeSettlement(state: SimState, marketId: number): SimState {
   return {
     ...state,
-    markets: state.markets.map((m) =>
-      m.id === marketId
-        ? { ...m, status: "Settled", settledPools: [...m.frozenSettlementPools] }
-        : m
-    ),
+    markets: state.markets.map((m) => {
+      if (m.id !== marketId) return m;
+      const winLabel = m.outcomes[m.winningOutcome] || `Option ${m.winningOutcome + 1}`;
+      const evt: MarketEventItem = {
+        id: `sim-settled-${marketId}-${Date.now()}`,
+        marketId,
+        kind: "settled",
+        summary: `Market settled: ${winLabel}`,
+        detail: "Final encrypted pools verified onchain",
+      };
+      return {
+        ...m,
+        status: "Settled",
+        settledPools: [...m.frozenSettlementPools],
+        publicSnapshotPools: [...m.frozenSettlementPools],
+        simSnapshots: [
+          ...m.simSnapshots,
+          { betCount: Number.MAX_SAFE_INTEGER, pools: [...m.frozenSettlementPools] },
+        ],
+        simEvents: [evt, ...m.simEvents].slice(0, 30),
+      };
+    }),
   };
 }
 
 export function simCancel(state: SimState, marketId: number): SimState {
   return {
     ...state,
-    markets: state.markets.map((m) =>
-      m.id === marketId ? { ...m, status: "Cancelled" } : m
-    ),
+    markets: state.markets.map((m) => {
+      if (m.id !== marketId) return m;
+      const evt: MarketEventItem = {
+        id: `sim-cancel-${marketId}-${Date.now()}`,
+        marketId,
+        kind: "cancelled",
+        actor: state.userAddress,
+        summary: "Market cancelled for private refunds",
+        detail: `Triggered by ${shortAddr(state.userAddress)}`,
+      };
+      return { ...m, status: "Cancelled", simEvents: [evt, ...m.simEvents].slice(0, 30) };
+    }),
   };
 }
 
@@ -332,8 +409,18 @@ export function simClaim(state: SimState, marketId: number): { next: SimState; p
     }
     payoutOut = payout;
 
+    const evt: MarketEventItem = {
+      id: `sim-claim-${marketId}-${Date.now()}`,
+      marketId,
+      kind: "claimed",
+      actor: state.userAddress,
+      summary: `${shortAddr(state.userAddress)} claimed a private payout`,
+      detail: "Encrypted cUSDC transfer completed",
+    };
+
     return {
       ...m,
+      simEvents: [evt, ...m.simEvents].slice(0, 30),
       positions: {
         ...m.positions,
         [state.userAddress]: {
@@ -411,6 +498,8 @@ export function simCreateMarket(
         frozenSnapshotPools: Array(n).fill(0n),
         frozenSettlementPools: Array(n).fill(0n),
         positions: {},
+        simEvents: [],
+        simSnapshots: [],
       },
     ],
   };

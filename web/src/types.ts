@@ -29,6 +29,31 @@ export interface MarketData {
   pendingSettlementHandles?: string[];
 }
 
+export interface MarketEventItem {
+  id: string;
+  marketId: number;
+  kind: "bet" | "snapshot_req" | "snapshot" | "resolved" | "settled" | "claimed" | "cancelled";
+  actor?: string;
+  summary: string;
+  detail?: string;
+  timestamp?: number;
+  blockNumber?: number;
+  txHash?: string;
+}
+
+export interface OddsSnapshotPoint {
+  betCount: number;
+  timestamp?: number;
+  pools: bigint[];
+  txHash?: string;
+}
+
+export interface MarketHistory {
+  events: MarketEventItem[];
+  snapshots: OddsSnapshotPoint[];
+  lastBetTxByUser?: string;
+}
+
 export interface PositionHandles {
   hasPosition: boolean;
   claimed: boolean;

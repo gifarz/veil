@@ -1,12 +1,9 @@
-import { ZamaSDK, indexedDBStorage, isEncryptedValueZero } from "@zama-fhe/sdk";
-import { createConfig } from "@zama-fhe/sdk/viem";
-import { web } from "@zama-fhe/sdk/web";
-import { bscTestnet } from "@zama-fhe/sdk/chains";
 import {
   createPublicClient,
   createWalletClient,
   custom,
   http,
+  parseAbiItem,
   zeroAddress,
   type Abi,
   type Address,
@@ -19,8 +16,16 @@ import VeilMarketV2Abi from "../abi/VeilMarketV2.json";
 import USDCMockAbi from "../abi/USDCMock.json";
 import ConfidentialUSDCMockAbi from "../abi/ConfidentialUSDCMock.json";
 import ChainlinkAbi from "../abi/IChainlinkAggregatorV3.json";
-import { ADDRESSES, BSC_TESTNET_PARAMS, MAX_UINT48 } from "../config/contracts";
-import type { MarketData, MarketStatus, PositionHandles, ResolutionType } from "../types";
+import { ADDRESSES, BSC_TESTNET_PARAMS, MAX_UINT48, shortAddr } from "../config/contracts";
+import type {
+  MarketData,
+  MarketEventItem,
+  MarketHistory,
+  MarketStatus,
+  OddsSnapshotPoint,
+  PositionHandles,
+  ResolutionType,
+} from "../types";
 
 const VEIL_ABI = VeilMarketV2Abi as Abi;
 const USDC_ABI = USDCMockAbi as Abi;
@@ -30,7 +35,21 @@ const CHAINLINK_ABI = ChainlinkAbi as Abi;
 const STATUS_MAP: MarketStatus[] = ["Open", "Resolving", "Settled", "Cancelled"];
 const RES_TYPE_MAP: ResolutionType[] = ["ManualArbiter", "ChainlinkBrackets"];
 
-let cachedSdk: { account: string; sdk: ZamaSDK } | null = null;
+const EVT_BET = parseAbiItem(
+  "event EncryptedBetPlaced(uint256 indexed marketId, address indexed bettor, uint32 totalBetCount, uint32 betsSinceSnapshot)"
+);
+const EVT_SNAP_FINAL = parseAbiItem(
+  "event OddsSnapshotFinalized(uint256 indexed marketId, uint64[] clearPools, uint32 snapshotBetCount)"
+);
+const EVT_SETTLED = parseAbiItem(
+  "event MarketSettled(uint256 indexed marketId, uint8 winningOutcome, uint64[] settledPools)"
+);
+const EVT_CLAIMED = parseAbiItem(
+  "event PositionClaimed(uint256 indexed marketId, address indexed bettor)"
+);
+const EVT_CANCELLED = parseAbiItem(
+  "event MarketCancelled(uint256 indexed marketId, address indexed caller)"
+);
 
 export function getPublicClient() {
   return createPublicClient({
@@ -48,90 +67,6 @@ export function getWalletClient(account: Address) {
   });
 }
 
-export function getZamaSdk(account: Address): ZamaSDK {
-  if (cachedSdk && cachedSdk.account.toLowerCase() === account.toLowerCase()) {
-    return cachedSdk.sdk;
-  }
-  const config = createConfig({
-    chains: [bscTestnet],
-    publicClient: getPublicClient(),
-    walletClient: getWalletClient(account),
-    ethereum: window.ethereum as EIP1193Provider,
-    relayers: {
-      [bscTestnet.id]: web({ offloadEncrypt: "auto" }),
-    },
-    storage: indexedDBStorage,
-  });
-  const sdk = new ZamaSDK(config);
-  cachedSdk = { account, sdk };
-  return sdk;
-}
-
-export async function encryptBetInputs(
-  veilMarketAddress: Address,
-  userAddress: Address,
-  outcomeIndex: number,
-  amount: bigint
-): Promise<{ encOutcomeIndex: Hex; encAmount: Hex; inputProof: Hex }> {
-  const sdk = getZamaSdk(userAddress);
-  const res = await sdk.encrypt({
-    values: [
-      { type: "euint8", value: BigInt(outcomeIndex) },
-      { type: "euint64", value: amount },
-    ],
-    contractAddress: veilMarketAddress,
-    userAddress,
-  });
-  return {
-    encOutcomeIndex: res.encryptedValues[0],
-    encAmount: res.encryptedValues[1],
-    inputProof: res.inputProof,
-  };
-}
-
-export async function userDecryptHandles(
-  account: Address,
-  items: { handle: Hex; contractAddress: Address }[]
-): Promise<Record<Hex, bigint>> {
-  const out: Record<Hex, bigint> = {};
-  const nonZero = items.filter((x) => {
-    if (isEncryptedValueZero(x.handle)) {
-      out[x.handle] = 0n;
-      return false;
-    }
-    return true;
-  });
-  if (nonZero.length === 0) return out;
-
-  const sdk = getZamaSdk(account);
-  const decrypted = await sdk.decryption.decryptValues(
-    nonZero.map((x) => ({
-      encryptedValue: x.handle,
-      contractAddress: x.contractAddress,
-    }))
-  );
-  for (const item of nonZero) {
-    const val = decrypted[item.handle];
-    out[item.handle] = typeof val === "bigint" ? val : BigInt(val ?? 0);
-  }
-  return out;
-}
-
-export async function publicDecryptHandleArray(
-  account: Address,
-  handles: Hex[]
-): Promise<{ clearValues: bigint[]; decryptionProof: Hex }> {
-  const sdk = getZamaSdk(account);
-  const res = await sdk.decryption.decryptPublicValues(handles);
-  return {
-    clearValues: handles.map((h) => {
-      const v = res.clearValues[h];
-      return typeof v === "bigint" ? v : BigInt(v ?? 0);
-    }),
-    decryptionProof: res.decryptionProof,
-  };
-}
-
 export async function readLiveBnbUsdPrice(): Promise<bigint> {
   const data = (await getPublicClient().readContract({
     address: ADDRESSES.CHAINLINK_BNB_USD,
@@ -141,9 +76,13 @@ export async function readLiveBnbUsdPrice(): Promise<bigint> {
   return data[1];
 }
 
+export async function readNativeBalance(account: Address): Promise<bigint> {
+  return getPublicClient().getBalance({ address: account });
+}
+
 export async function readUserTokenState(account: Address, veilMarketAddress: Address) {
   const client = getPublicClient();
-  const [usdcBalance, cusdcHandle, operatorApproved] = await Promise.all([
+  const [usdcBalance, cusdcHandle, operatorApproved, nativeBalance] = await Promise.all([
     client.readContract({
       address: ADDRESSES.USDC_MOCK,
       abi: USDC_ABI,
@@ -162,8 +101,9 @@ export async function readUserTokenState(account: Address, veilMarketAddress: Ad
       functionName: "isOperator",
       args: [account, veilMarketAddress],
     }) as Promise<boolean>,
+    client.getBalance({ address: account }),
   ]);
-  return { usdcBalance, cusdcHandle, operatorApproved };
+  return { usdcBalance, cusdcHandle, operatorApproved, nativeBalance };
 }
 
 export async function readAllMarkets(veilMarketAddress: Address): Promise<MarketData[]> {
@@ -262,6 +202,203 @@ export async function readPositionHandles(
     claimed: res[1],
     stakeHandles: [...res[2]],
     payoutHandle: res[3],
+  };
+}
+
+/**
+ * Fetches recent on-chain activity & batch snapshot history for a market
+ * using safe chunked getLogs queries compatible with public BSC Testnet RPCs.
+ */
+export async function readMarketHistory(
+  veilMarketAddress: Address,
+  marketId: number,
+  minBatchSize: number,
+  outcomes: string[],
+  userAddress?: string | null
+): Promise<MarketHistory> {
+  const client = getPublicClient();
+  const latest = await client.getBlockNumber();
+  const lookback = 45000n; // ~15-30h on BSC Testnet (0.45-1.5s blocks)
+  const chunkSize = 15000n;
+  const startBlock = latest > lookback ? latest - lookback : 0n;
+  const mId = BigInt(marketId);
+
+  const bets: MarketEventItem[] = [];
+  const snaps: { item: MarketEventItem; point: OddsSnapshotPoint }[] = [];
+  const settledEvts: MarketEventItem[] = [];
+  const claimedEvts: MarketEventItem[] = [];
+  const cancelledEvts: MarketEventItem[] = [];
+  let lastBetTxByUser: string | undefined;
+
+  const safeLogs = async <TEvent>(
+    event: TEvent,
+    fromBlock: bigint,
+    toBlock: bigint
+  ) => {
+    try {
+      return await client.getLogs({
+        address: veilMarketAddress,
+        event: event as typeof EVT_BET,
+        args: { marketId: mId },
+        fromBlock,
+        toBlock,
+      });
+    } catch {
+      return [];
+    }
+  };
+
+  for (let from = startBlock; from <= latest; from += chunkSize) {
+    const to = from + chunkSize - 1n > latest ? latest : from + chunkSize - 1n;
+    const [betLogs, snapLogs, setLogs, claimLogs, cancelLogs] = await Promise.all([
+      safeLogs(EVT_BET, from, to),
+      safeLogs(EVT_SNAP_FINAL, from, to),
+      safeLogs(EVT_SETTLED, from, to),
+      safeLogs(EVT_CLAIMED, from, to),
+      safeLogs(EVT_CANCELLED, from, to),
+    ]);
+
+    for (const log of betLogs as Array<{
+      args: { bettor?: string; totalBetCount?: number; betsSinceSnapshot?: number };
+      blockNumber: bigint;
+      transactionHash: Hex;
+      logIndex: number;
+    }>) {
+      const bettor = log.args.bettor || "";
+      const since = Number(log.args.betsSinceSnapshot ?? 0);
+      const total = Number(log.args.totalBetCount ?? 0);
+      if (userAddress && bettor.toLowerCase() === userAddress.toLowerCase()) {
+        lastBetTxByUser = log.transactionHash;
+      }
+      bets.push({
+        id: `${log.transactionHash}-${log.logIndex}`,
+        marketId,
+        kind: "bet",
+        actor: bettor,
+        summary: `${shortAddr(bettor)} placed a sealed trade`,
+        detail: `${since} of ${minBatchSize} in batch • trade #${total}`,
+        blockNumber: Number(log.blockNumber),
+        txHash: log.transactionHash,
+      });
+    }
+
+    for (const log of snapLogs as Array<{
+      args: { clearPools?: readonly bigint[]; snapshotBetCount?: number };
+      blockNumber: bigint;
+      transactionHash: Hex;
+      logIndex: number;
+    }>) {
+      const pools = [...(log.args.clearPools || [])].map((v) => BigInt(v));
+      const betCount = Number(log.args.snapshotBetCount ?? 0);
+      snaps.push({
+        item: {
+          id: `${log.transactionHash}-${log.logIndex}`,
+          marketId,
+          kind: "snapshot",
+          summary: "Batch revealed: odds updated",
+          detail: `Aggregate snapshot after trade #${betCount}`,
+          blockNumber: Number(log.blockNumber),
+          txHash: log.transactionHash,
+        },
+        point: {
+          betCount,
+          pools,
+          txHash: log.transactionHash,
+        },
+      });
+    }
+
+    for (const log of setLogs as Array<{
+      args: { winningOutcome?: number; settledPools?: readonly bigint[] };
+      blockNumber: bigint;
+      transactionHash: Hex;
+      logIndex: number;
+    }>) {
+      const winIdx = Number(log.args.winningOutcome ?? 0);
+      const label = outcomes[winIdx] || `Option ${winIdx + 1}`;
+      settledEvts.push({
+        id: `${log.transactionHash}-${log.logIndex}`,
+        marketId,
+        kind: "settled",
+        summary: `Market settled: ${label}`,
+        detail: "Final encrypted pools verified onchain",
+        blockNumber: Number(log.blockNumber),
+        txHash: log.transactionHash,
+      });
+      if (log.args.settledPools?.length) {
+        snaps.push({
+          item: {
+            id: `${log.transactionHash}-pt`,
+            marketId,
+            kind: "settled",
+            summary: "",
+            blockNumber: Number(log.blockNumber),
+            txHash: log.transactionHash,
+          },
+          point: {
+            betCount: Number.MAX_SAFE_INTEGER,
+            pools: [...log.args.settledPools].map((v) => BigInt(v)),
+            txHash: log.transactionHash,
+          },
+        });
+      }
+    }
+
+    for (const log of claimLogs as Array<{
+      args: { bettor?: string };
+      blockNumber: bigint;
+      transactionHash: Hex;
+      logIndex: number;
+    }>) {
+      const bettor = log.args.bettor || "";
+      claimedEvts.push({
+        id: `${log.transactionHash}-${log.logIndex}`,
+        marketId,
+        kind: "claimed",
+        actor: bettor,
+        summary: `${shortAddr(bettor)} claimed a private payout`,
+        detail: "Encrypted cUSDC transfer completed",
+        blockNumber: Number(log.blockNumber),
+        txHash: log.transactionHash,
+      });
+    }
+
+    for (const log of cancelLogs as Array<{
+      args: { caller?: string };
+      blockNumber: bigint;
+      transactionHash: Hex;
+      logIndex: number;
+    }>) {
+      const caller = log.args.caller || "";
+      cancelledEvts.push({
+        id: `${log.transactionHash}-${log.logIndex}`,
+        marketId,
+        kind: "cancelled",
+        actor: caller,
+        summary: "Market cancelled for private refunds",
+        detail: `Triggered by ${shortAddr(caller)}`,
+        blockNumber: Number(log.blockNumber),
+        txHash: log.transactionHash,
+      });
+    }
+  }
+
+  const allEvents = [
+    ...bets,
+    ...snaps.filter((s) => Boolean(s.item.summary)).map((s) => s.item),
+    ...settledEvts,
+    ...claimedEvts,
+    ...cancelledEvts,
+  ].sort((a, b) => (b.blockNumber ?? 0) - (a.blockNumber ?? 0));
+
+  const sortedPoints = snaps
+    .map((s) => s.point)
+    .sort((a, b) => a.betCount - b.betCount);
+
+  return {
+    events: allEvents.slice(0, 40),
+    snapshots: sortedPoints,
+    lastBetTxByUser,
   };
 }
 

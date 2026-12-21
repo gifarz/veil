@@ -244,7 +244,7 @@ export function CreateMarketPage({
             </div>
             <div className="stack-xs">
               <label className="t-sm" htmlFor="cm-batch">
-                K anonymity batch (&ge; 3)
+                Trades per odds update (&ge; 3)
               </label>
               <input
                 id="cm-batch"

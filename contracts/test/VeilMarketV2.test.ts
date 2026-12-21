@@ -276,4 +276,36 @@ describe("VeilMarketV2 — Multi-Outcome Confidential Batch-Odds Markets (2–8 
     await veil.connect(alice).claim(0n);
     expect(await decryptCusdcBalance(alice)).to.equal(300n * ONE_USDC);
   });
+
+  it("reverts resolveWithOracle when Chainlink feed data is older than MAX_ORACLE_AGE", async function () {
+    const now = BigInt(await time.latest());
+    const deadline = now + 3600n;
+    const feedAddr = await priceFeed.getAddress();
+
+    await veil.createMarket({
+      question: "Stale oracle check",
+      outcomes: ["NO", "YES"],
+      resolver: deployer.address,
+      bettingDeadline: deadline,
+      resolutionTime: deadline,
+      tailBuffer: 0n,
+      minBatchSize: 3,
+      resolutionType: 1, // ChainlinkBrackets
+      priceFeed: feedAddr,
+      upperBounds: [450_00000000n],
+    });
+
+    // Advance well past MAX_ORACLE_AGE (2 hours) without updating the oracle answer
+    await time.increaseTo(deadline + 3n * 3600n);
+    await expect(veil.resolveWithOracle(0n)).to.be.revertedWithCustomError(
+      veil,
+      "StaleOrInvalidOraclePrice"
+    );
+
+    // Updating the feed restores resolution cleanly
+    await priceFeed.updateAnswer(460_00000000n);
+    await veil.resolveWithOracle(0n);
+    const mv = await veil.getMarket(0n);
+    expect(mv.winningOutcome).to.equal(1);
+  });
 });

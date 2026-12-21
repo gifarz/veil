@@ -7,15 +7,20 @@ import {
   Briefcase,
   Lightning,
   Coins,
+  Play,
 } from "@phosphor-icons/react";
+import { formatUsdc } from "../config/contracts";
 import { BnbLogo, ChainlinkLogo, CusdcLogo, ZamaFheLogo } from "./TokenLogos";
 import type { AppRoute } from "../lib/router";
+import type { MarketData } from "../types";
 
 interface Props {
   isLive: boolean;
   marketCount: number;
+  featuredMarket: MarketData | null;
   bnbUsdPrice: bigint;
   onNavigate: (next: AppRoute) => void;
+  onTryDemo: () => void;
 }
 
 interface SpherePoint {
@@ -46,7 +51,14 @@ function buildFibonacciSphere(count: number): SpherePoint[] {
 
 const SPHERE_POINTS = buildFibonacciSphere(960);
 
-export function VaultraHero({ isLive, marketCount, bnbUsdPrice, onNavigate }: Props) {
+export function VaultraHero({
+  isLive,
+  marketCount,
+  featuredMarket,
+  bnbUsdPrice,
+  onNavigate,
+  onTryDemo,
+}: Props) {
   const sectionRef = useRef<HTMLElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const exploreRef = useRef<HTMLElement | null>(null);
@@ -97,7 +109,6 @@ export function VaultraHero({ isLive, marketCount, bnbUsdPrice, onNavigate }: Pr
       const rotY = prefersReduced ? 0.35 : t * 0.00018 + smoothX;
       const rotX = 0.28 + smoothY;
 
-      // Crisp monochrome diagonal rays radiating outward
       ctx.save();
       ctx.lineWidth = 1;
       const rayAngles = [-2.45, -2.18, -1.9, -1.24, -0.96, -0.68];
@@ -121,7 +132,6 @@ export function VaultraHero({ isLive, marketCount, bnbUsdPrice, onNavigate }: Pr
       }
       ctx.restore();
 
-      // Atmospheric monochrome rim glows (left crown, lower-left, right edge)
       const leftGlow = ctx.createRadialGradient(
         cx - radius * 0.48,
         cy - radius * 0.62,
@@ -150,21 +160,12 @@ export function VaultraHero({ isLive, marketCount, bnbUsdPrice, onNavigate }: Pr
       ctx.fillStyle = rightGlow;
       ctx.fillRect(0, 0, width, height);
 
-      // Dark globe core
       ctx.fillStyle = "#000000";
       ctx.beginPath();
       ctx.arc(cx, cy, radius * 0.985, 0, Math.PI * 2);
       ctx.fill();
 
-      // Subtle white corona rim
-      const rim = ctx.createRadialGradient(
-        cx,
-        cy,
-        radius * 0.92,
-        cx,
-        cy,
-        radius * 1.05
-      );
+      const rim = ctx.createRadialGradient(cx, cy, radius * 0.92, cx, cy, radius * 1.05);
       rim.addColorStop(0, "rgba(255, 255, 255, 0)");
       rim.addColorStop(0.5, "rgba(255, 255, 255, 0.16)");
       rim.addColorStop(1, "rgba(0, 0, 0, 0)");
@@ -173,7 +174,6 @@ export function VaultraHero({ isLive, marketCount, bnbUsdPrice, onNavigate }: Pr
       ctx.arc(cx, cy, radius * 1.05, 0, Math.PI * 2);
       ctx.fill();
 
-      // Project & render 3D white/silver dotted particle globe
       const cosY = Math.cos(rotY);
       const sinY = Math.sin(rotY);
       const cosX = Math.cos(rotX);
@@ -247,32 +247,36 @@ export function VaultraHero({ isLive, marketCount, bnbUsdPrice, onNavigate }: Pr
     {
       route: { page: "markets" },
       title: "Markets",
-      desc: "Browse encrypted conviction markets with K anonymous batch odds and live Chainlink feeds.",
+      desc: "Trade binary and multi outcome questions where odds update only in batches of 3+ trades.",
       stat: `${marketCount} live markets`,
       icon: <Stack size={22} weight="duotone" color="#FFFFFF" />,
     },
     {
       route: { page: "shield" },
       title: "Shield Vault",
-      desc: "Mint test USDCMock, wrap 1 to 1 into ERC 7984 cUSDC, and manage operator access.",
-      stat: "ERC 7984 wrapper",
+      desc: "Mint test USDC, wrap 1 to 1 into private cUSDC, and enable trading in one click.",
+      stat: "One click setup",
       icon: <Coins size={22} weight="duotone" color="#FFFFFF" />,
     },
     {
       route: { page: "portfolio" },
       title: "Portfolio",
-      desc: "Inspect onchain ciphertext handles, reveal your stakes via EIP 712, and claim privately.",
-      stat: "ACL protected",
+      desc: "Toggle between your private view and the public BscScan view, then claim payouts privately.",
+      stat: "Owner only decrypt",
       icon: <Briefcase size={22} weight="duotone" color="#FFFFFF" />,
     },
     {
       route: { page: "privacy" },
       title: "Privacy Proof",
-      desc: "Verify Chain 97 contracts, BscScan transparency table, threat model, and activity logs.",
+      desc: "Verify Chain 97 contracts, BscScan transparency table, threat model, and session logs.",
       stat: "2 to 8 outcomes",
       icon: <ShieldCheck size={22} weight="duotone" color="#FFFFFF" />,
     },
   ];
+
+  const featuredTotal = featuredMarket
+    ? featuredMarket.publicSnapshotPools.reduce((a, b) => a + b, 0n)
+    : 0n;
 
   return (
     <>
@@ -308,18 +312,24 @@ export function VaultraHero({ isLive, marketCount, bnbUsdPrice, onNavigate }: Pr
             </span>
           </div>
 
-          <h1 className="h-hero vaultra-gradient-text v-h1-entry" style={{ fontSize: "clamp(30px, 4.2vw, 58px)" }}>
+          <h1
+            className="h-hero vaultra-gradient-text v-h1-entry"
+            style={{ fontSize: "clamp(30px, 4.2vw, 58px)" }}
+          >
             Confidential Markets
             <br />
             For Every Private Conviction
           </h1>
 
           <p className="v-hero-sub v-sub-entry">
-            Your direction, stake size, and payout stay sealed inside Zama FHE ciphertext.
-            Odds reveal only in K anonymous batches so whales never get copy traded.
+            Your choice, stake size, and payout stay encrypted onchain. Odds update every 3 trades,
+            so no single trade can be traced or copy traded.
           </p>
 
-          <div className="row v-cta-entry" style={{ justifyContent: "center", gap: 12, marginTop: 4 }}>
+          <div
+            className="row v-cta-entry"
+            style={{ justifyContent: "center", gap: 12, marginTop: 4 }}
+          >
             <button
               type="button"
               className="btn btn-pill btn-white btn-lg"
@@ -336,7 +346,95 @@ export function VaultraHero({ isLive, marketCount, bnbUsdPrice, onNavigate }: Pr
               <Lock size={15} weight="bold" />
               Shield cUSDC
             </button>
+            {isLive && (
+              <button
+                type="button"
+                className="btn btn-pill btn-sm"
+                style={{ padding: "13px 18px", fontSize: 14 }}
+                onClick={onTryDemo}
+              >
+                <Play size={14} weight="fill" />
+                Try without wallet
+              </button>
+            )}
           </div>
+
+          {/* Featured Live Market Card */}
+          {featuredMarket && (
+            <article
+              className="v-featured-card v-cue-entry"
+              role="button"
+              tabIndex={0}
+              onClick={() => onNavigate({ page: "market-detail", marketId: featuredMarket.id })}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  onNavigate({ page: "market-detail", marketId: featuredMarket.id });
+                }
+              }}
+            >
+              <div className="row-between" style={{ width: "100%" }}>
+                <div className="row" style={{ gap: 6 }}>
+                  <span className="badge badge-orchid mono">
+                    Featured #{featuredMarket.id}
+                  </span>
+                  <span className="badge">
+                    {featuredMarket.outcomes.length} outcomes
+                  </span>
+                  <span className="badge badge-blue">
+                    {featuredMarket.resolutionType === "ChainlinkBrackets"
+                      ? "Chainlink feed"
+                      : "Arbiter"}
+                  </span>
+                </div>
+                <span className="t-xs mono muted">
+                  {featuredMarket.betsSinceSnapshot}/{featuredMarket.minBatchSize} in batch
+                </span>
+              </div>
+
+              <div className="row-between" style={{ width: "100%", alignItems: "center", gap: 16 }}>
+                <h2 className="h-card" style={{ textAlign: "left", fontSize: 17 }}>
+                  {featuredMarket.question}
+                </h2>
+                <button
+                  type="button"
+                  className="btn btn-pill btn-white btn-sm"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onNavigate({ page: "market-detail", marketId: featuredMarket.id });
+                  }}
+                >
+                  Trade <ArrowRight size={13} weight="bold" />
+                </button>
+              </div>
+
+              <div className="v-featured-outcomes">
+                {featuredMarket.outcomes.slice(0, 4).map((label, idx) => {
+                  const pool = featuredMarket.publicSnapshotPools[idx] ?? 0n;
+                  const pct =
+                    featuredTotal > 0n ? Number((pool * 1000n) / featuredTotal) / 10 : null;
+                  return (
+                    <div key={label} className="v-featured-pill">
+                      <span className="t-xs muted" style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                        {label}
+                      </span>
+                      <span className="mono t-xs" style={{ color: "#ffffff", fontWeight: 600 }}>
+                        {pct !== null ? `${pct.toFixed(0)}%` : "Sealed"}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="row-between t-xs subtle" style={{ width: "100%" }}>
+                <span>
+                  {featuredMarket.totalBetCount} sealed trade(s)
+                  {featuredTotal > 0n ? ` • ${formatUsdc(featuredTotal, 0)} cUSDC revealed` : ""}
+                </span>
+                <span>Odds update every {featuredMarket.minBatchSize} trades</span>
+              </div>
+            </article>
+          )}
         </div>
 
         {/* Bottom scroll cue with symmetric center alignment */}

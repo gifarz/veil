@@ -6,6 +6,7 @@ import {
   Lock,
   ArrowRight,
   Lightning,
+  Play,
 } from "@phosphor-icons/react";
 import { formatUsdc } from "../config/contracts";
 import type { MarketData } from "../types";
@@ -15,8 +16,10 @@ interface Props {
   loading: boolean;
   bnbUsdPrice: bigint;
   isSim: boolean;
+  connected: boolean;
   onOpenMarket: (marketId: number) => void;
   onCreateMarket: () => void;
+  onTryDemo: () => void;
 }
 
 function formatCountdown(targetSec: number, nowSec: number): string {
@@ -36,8 +39,10 @@ export function MarketsPage({
   loading,
   bnbUsdPrice,
   isSim,
+  connected,
   onOpenMarket,
   onCreateMarket,
+  onTryDemo,
 }: Props) {
   const [filter, setFilter] = useState<"all" | "open" | "multi" | "settled">("all");
   const [query, setQuery] = useState("");
@@ -81,16 +86,24 @@ export function MarketsPage({
           <div className="page-header-copy">
             <h1 className="h-page vaultra-gradient-text">Encrypted Markets</h1>
             <p className="t-body">
-              Binary and multi outcome (up to 8 choices) prediction markets with K anonymous batch
-              odds and zero leak symmetric FHE execution.
+              Binary and multi outcome prediction markets. Odds update every 3 trades, so no single
+              trade can be traced.
             </p>
           </div>
         </div>
 
-        <button type="button" className="btn btn-pill btn-white" onClick={onCreateMarket}>
-          <Plus size={15} weight="bold" />
-          New market
-        </button>
+        <div className="row" style={{ gap: 8 }}>
+          {!isSim && !connected && (
+            <button type="button" className="btn btn-pill btn-glass" onClick={onTryDemo}>
+              <Play size={13} weight="fill" />
+              Try without wallet
+            </button>
+          )}
+          <button type="button" className="btn btn-pill btn-white" onClick={onCreateMarket}>
+            <Plus size={15} weight="bold" />
+            New market
+          </button>
+        </div>
       </div>
 
       {/* KPI Strip */}
@@ -108,7 +121,7 @@ export function MarketsPage({
           <span className="h-section mono">{multiCount}</span>
         </div>
         <div className="glass-card stack-xs">
-          <span className="t-xs muted">Encrypted trades</span>
+          <span className="t-xs muted">Sealed trades</span>
           <span className="h-section mono">{totalBets}</span>
         </div>
       </div>
@@ -260,7 +273,7 @@ export function MarketsPage({
                   <div className="inner-panel stack-xs">
                     <div className="t-xs muted">
                       <Lock size={12} style={{ marginRight: 5, verticalAlign: "-2px" }} />
-                      Odds sealed until batch of {m.minBatchSize} encrypted trades
+                      Odds update every {m.minBatchSize} trades so no trade can be traced
                     </div>
                     <div className="row" style={{ gap: 6 }}>
                       {m.outcomes.slice(0, 4).map((o) => (

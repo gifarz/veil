@@ -1,15 +1,29 @@
 import { useEffect, useState } from "react";
 import {
   ArrowLeft,
+  ArrowSquareOut,
   Lock,
+  Eye,
   CheckCircle,
   Clock,
   ArrowsClockwise,
   WarningCircle,
   ShieldCheck,
+  ChartLineUp,
+  Pulse,
 } from "@phosphor-icons/react";
-import { formatUsdc, parseUsdc, shortAddr, shortHandle } from "../config/contracts";
-import type { MarketData } from "../types";
+import {
+  ADDRESSES,
+  BSC_TESTNET_FAUCET_URL,
+  bscScanAddress,
+  bscScanTx,
+  formatUsdc,
+  parseUsdc,
+  shortAddr,
+  shortHandle,
+} from "../config/contracts";
+import { OddsHistoryChart } from "../components/OddsHistoryChart";
+import type { MarketData, MarketHistory, PositionHandles } from "../types";
 
 export interface FheProgress {
   step: number;
@@ -18,7 +32,10 @@ export interface FheProgress {
 
 interface Props {
   market: MarketData | null;
+  history: MarketHistory | null;
+  positionHandles: PositionHandles | null;
   bnbUsdPrice: bigint;
+  nativeBalance: bigint;
   cusdcBalance: bigint | null;
   busy: boolean;
   fheProgress: FheProgress;
@@ -31,6 +48,7 @@ interface Props {
   onGoPortfolio: () => void;
   onConnect: () => void;
   onSwitchChain: () => void;
+  onRefreshHistory: (marketId: number) => void;
   onPlaceBet: (marketId: number, outcomeIndex: number, amount: bigint) => Promise<void>;
   onRevealBatchOdds: (marketId: number) => Promise<void>;
   onResolveAndSettle: (marketId: number, winningOutcome?: number) => Promise<void>;
@@ -53,7 +71,10 @@ function formatCountdown(targetSec: number, nowSec: number): string {
 
 export function MarketDetailPage({
   market,
+  history,
+  positionHandles,
   bnbUsdPrice,
+  nativeBalance,
   cusdcBalance,
   busy,
   fheProgress,
@@ -66,6 +87,7 @@ export function MarketDetailPage({
   onGoPortfolio,
   onConnect,
   onSwitchChain,
+  onRefreshHistory,
   onPlaceBet,
   onRevealBatchOdds,
   onResolveAndSettle,
@@ -75,6 +97,7 @@ export function MarketDetailPage({
   const [resolveChoice, setResolveChoice] = useState<number>(0);
   const [amountInput, setAmountInput] = useState("100");
   const [ticketError, setTicketError] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<"private" | "public">("private");
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
 
   useEffect(() => {
@@ -90,7 +113,12 @@ export function MarketDetailPage({
   if (!market) {
     return (
       <div className="page-shell stack-md page-enter">
-        <button type="button" className="btn btn-pill btn-sm" style={{ width: "fit-content" }} onClick={onBack}>
+        <button
+          type="button"
+          className="btn btn-pill btn-sm"
+          style={{ width: "fit-content" }}
+          onClick={onBack}
+        >
           <ArrowLeft size={14} /> Back to markets
         </button>
         <div className="glass-card stack-sm" style={{ textAlign: "center", padding: 48 }}>
@@ -111,6 +139,7 @@ export function MarketDetailPage({
     (market.status === "Open" && market.betsSinceSnapshot >= market.minBatchSize);
 
   const isResolvable = nowSec >= market.resolutionTime || isSim;
+  const needsGas = !isSim && connected && nativeBalance === 0n;
 
   let estimatedPayout: string | null = null;
   try {
@@ -155,6 +184,8 @@ export function MarketDetailPage({
   };
 
   const dots = Math.min(Math.max(market.minBatchSize, 3), 8);
+  const events = history?.events ?? [];
+  const snapshots = history?.snapshots ?? [];
 
   return (
     <div className="page-shell stack-lg page-enter">
@@ -164,7 +195,28 @@ export function MarketDetailPage({
           All markets
         </button>
 
-        <div className="row">
+        <div className="row" style={{ gap: 8 }}>
+          <div className="tab-bar" role="tablist" aria-label="Visibility view">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === "private"}
+              className={`tab-btn ${viewMode === "private" ? "is-active" : ""}`}
+              onClick={() => setViewMode("private")}
+            >
+              <Lock size={12} weight="fill" /> Your view
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === "public"}
+              className={`tab-btn ${viewMode === "public" ? "is-active" : ""}`}
+              onClick={() => setViewMode("public")}
+            >
+              <Eye size={12} /> Public view
+            </button>
+          </div>
+
           <span className="badge badge-blue mono">
             BNB/USD ${(Number(bnbUsdPrice) / 1e8).toFixed(2)}
           </span>
@@ -174,8 +226,34 @@ export function MarketDetailPage({
         </div>
       </div>
 
+      {viewMode === "public" && (
+        <div className="banner banner-orchid">
+          <Eye size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+          <div className="row-between" style={{ flex: 1, gap: 12 }}>
+            <span>
+              <strong>Public view (what BscScan sees):</strong> Anyone can see that wallets placed
+              sealed trades, but individual choices, stakes, and live batch odds stay completely
+              redacted.
+            </span>
+            <a
+              className="btn btn-pill btn-sm"
+              href={
+                history?.lastBetTxByUser
+                  ? bscScanTx(history.lastBetTxByUser)
+                  : bscScanAddress(ADDRESSES.VEIL_MARKET || "")
+              }
+              target="_blank"
+              rel="noreferrer"
+            >
+              {history?.lastBetTxByUser ? "View tx on BscScan" : "View contract on BscScan"}{" "}
+              <ArrowSquareOut size={12} />
+            </a>
+          </div>
+        </div>
+      )}
+
       <div className="terminal-grid">
-        {/* Left: Market Context, Outcome Odds Breakdown & Settlement */}
+        {/* Left: Market Context, Odds Breakdown, Step Chart, Activity Feed & Settlement */}
         <div className="stack-md">
           <div className="glass-card stack-md">
             <div className="row-between">
@@ -213,19 +291,24 @@ export function MarketDetailPage({
                   : market.status}
               </span>
               <span>•</span>
-              <span>{market.totalBetCount} encrypted trades</span>
+              <span>{market.totalBetCount} sealed trades</span>
               <span>•</span>
               <span className="mono">Resolver {shortAddr(market.resolver)}</span>
             </div>
           </div>
 
-          {/* K-Anonymous Batch Odds Breakdown */}
+          {/* Batch Odds Breakdown */}
           <div className="glass-card stack-md">
             <div className="row-between">
-              <h2 className="h-card">Outcomes &amp; batch odds</h2>
+              <div className="stack-xs">
+                <h2 className="h-card">Outcomes &amp; batch odds</h2>
+                <span className="t-xs muted">
+                  Odds update every {market.minBatchSize} trades, so no single trade can be traced.
+                </span>
+              </div>
               <span className="t-xs mono muted">
                 {snapTotal > 0n
-                  ? `${formatUsdc(snapTotal)} cUSDC • bet #${market.lastSnapshotBetCount}`
+                  ? `${formatUsdc(snapTotal)} cUSDC • trade #${market.lastSnapshotBetCount}`
                   : "Awaiting first batch"}
               </span>
             </div>
@@ -234,7 +317,8 @@ export function MarketDetailPage({
               {market.outcomes.map((label, idx) => {
                 const pool = market.publicSnapshotPools[idx] ?? 0n;
                 const pct = snapTotal > 0n ? Number((pool * 1000n) / snapTotal) / 10 : 0;
-                const mult = snapTotal > 0n && pool > 0n ? Number(snapTotal) / Number(pool) : null;
+                const mult =
+                  snapTotal > 0n && pool > 0n ? Number(snapTotal) / Number(pool) : null;
                 const isSelected = selectedOutcome === idx;
                 const isWinner = market.status === "Settled" && market.winningOutcome === idx;
 
@@ -276,7 +360,14 @@ export function MarketDetailPage({
                           <>
                             <span className="subtle">{formatUsdc(pool, 0)} cUSDC</span>
                             {mult && <span className="muted">{mult.toFixed(2)}x</span>}
-                            <span style={{ color: "#ffffff", fontWeight: 600, minWidth: 44, textAlign: "right" }}>
+                            <span
+                              style={{
+                                color: "#ffffff",
+                                fontWeight: 600,
+                                minWidth: 44,
+                                textAlign: "right",
+                              }}
+                            >
                               {pct.toFixed(1)}%
                             </span>
                           </>
@@ -326,6 +417,107 @@ export function MarketDetailPage({
                 {Math.max(0, market.pendingSnapshotHandles.length - 1)} more)
               </div>
             )}
+
+            {/* Public view redacted position handles preview */}
+            {viewMode === "public" && positionHandles?.hasPosition && (
+              <div className="inner-panel stack-xs">
+                <span className="t-xs subtle">Your onchain ciphertext handles (as BscScan sees them)</span>
+                {positionHandles.stakeHandles.map((h, i) => (
+                  <div key={i} className="t-xs mono row-between">
+                    <span className="muted">Slot #{i}</span>
+                    <span className="subtle">{shortHandle(h)}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Odds History Step Chart */}
+          <div className="glass-card stack-md">
+            <div className="row-between">
+              <div className="row" style={{ gap: 8 }}>
+                <ChartLineUp size={18} weight="duotone" color="#FFFFFF" />
+                <h2 className="h-card">Batch odds history</h2>
+              </div>
+              <span className="t-xs mono muted">
+                {snapshots.length > 0 ? `${snapshots.length} verified batch(es)` : "Step chart"}
+              </span>
+            </div>
+            <OddsHistoryChart
+              outcomes={market.outcomes}
+              snapshots={snapshots}
+              fallbackPools={market.publicSnapshotPools}
+              lastSnapshotBetCount={market.lastSnapshotBetCount}
+            />
+          </div>
+
+          {/* Live Activity Feed of Sealed Trades */}
+          <div className="glass-card stack-md">
+            <div className="row-between">
+              <div className="row" style={{ gap: 8 }}>
+                <Pulse size={18} weight="duotone" color="#FFFFFF" />
+                <h2 className="h-card">Sealed trade activity</h2>
+              </div>
+              {!isSim && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => onRefreshHistory(market.id)}
+                >
+                  <ArrowsClockwise size={12} /> Refresh
+                </button>
+              )}
+            </div>
+
+            {events.length === 0 ? (
+              <div className="inner-panel t-sm muted" style={{ textAlign: "center", padding: 20 }}>
+                No recent sealed trades indexed yet. Place the first trade to start the batch!
+              </div>
+            ) : (
+              <div className="activity-feed">
+                {events.map((ev) => (
+                  <div key={ev.id} className="activity-row">
+                    <div className="stack-xs" style={{ gap: 2 }}>
+                      <div className="row" style={{ gap: 6 }}>
+                        <span
+                          className={`badge ${
+                            ev.kind === "snapshot" || ev.kind === "settled"
+                              ? "badge-yes"
+                              : "badge-orchid"
+                          }`}
+                          style={{ padding: "2px 7px", fontSize: 10 }}
+                        >
+                          {ev.kind === "bet"
+                            ? "Sealed"
+                            : ev.kind === "snapshot"
+                            ? "Batch"
+                            : ev.kind === "settled"
+                            ? "Settled"
+                            : ev.kind === "claimed"
+                            ? "Claim"
+                            : "Cancel"}
+                        </span>
+                        <span className="t-sm" style={{ color: "#ffffff" }}>
+                          {ev.summary}
+                        </span>
+                      </div>
+                      {ev.detail && <span className="t-xs mono muted">{ev.detail}</span>}
+                    </div>
+
+                    {ev.txHash && (
+                      <a
+                        className="t-xs mono muted"
+                        href={bscScanTx(ev.txHash)}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        BscScan <ArrowSquareOut size={11} style={{ verticalAlign: "-1px" }} />
+                      </a>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* Resolution & Settlement */}
@@ -342,7 +534,7 @@ export function MarketDetailPage({
                   <button
                     type="button"
                     className="btn btn-orchid"
-                    disabled={busy}
+                    disabled={busy || needsGas}
                     onClick={() => onResolveAndSettle(market.id)}
                   >
                     Resolve and settle via Chainlink BNB/USD
@@ -367,7 +559,7 @@ export function MarketDetailPage({
                     <button
                       type="button"
                       className="btn btn-white"
-                      disabled={busy}
+                      disabled={busy || needsGas}
                       onClick={() => onResolveAndSettle(market.id, resolveChoice)}
                     >
                       Settle winning outcome: {market.outcomes[resolveChoice]}
@@ -377,7 +569,7 @@ export function MarketDetailPage({
                 <button
                   type="button"
                   className="btn btn-sm"
-                  disabled={busy}
+                  disabled={busy || needsGas}
                   onClick={() => onCancel(market.id)}
                 >
                   Cancel market for private refund
@@ -396,7 +588,7 @@ export function MarketDetailPage({
                 <button
                   type="button"
                   className="btn btn-white"
-                  disabled={busy}
+                  disabled={busy || needsGas}
                   onClick={() => onResolveAndSettle(market.id)}
                 >
                   Finalize KMS settlement proof
@@ -450,9 +642,29 @@ export function MarketDetailPage({
             <div className="row-between">
               <h2 className="h-card">Place encrypted trade</h2>
               <span className="badge badge-orchid">
-                <Lock size={11} weight="fill" /> euint8 sealed
+                <Lock size={11} weight="fill" /> Encrypted
               </span>
             </div>
+
+            {needsGas && (
+              <div className="banner banner-error">
+                <WarningCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+                <div className="stack-xs" style={{ gap: 6 }}>
+                  <span className="t-xs">
+                    Your wallet needs test BNB (tBNB) for gas on Chain 97.
+                  </span>
+                  <a
+                    className="btn btn-pill btn-white btn-sm"
+                    style={{ width: "fit-content" }}
+                    href={BSC_TESTNET_FAUCET_URL}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    Open tBNB faucet <ArrowSquareOut size={12} />
+                  </a>
+                </div>
+              </div>
+            )}
 
             {market.status !== "Open" ? (
               <div className="inner-panel stack-sm" style={{ textAlign: "center", padding: 24 }}>
@@ -466,7 +678,7 @@ export function MarketDetailPage({
             ) : (
               <>
                 <div className="stack-xs">
-                  <span className="t-xs muted">Select outcome (encrypted before broadcast)</span>
+                  <span className="t-xs muted">Select outcome (sealed before leaving your browser)</span>
                   <div className="stack-xs">
                     {market.outcomes.map((label, idx) => {
                       const active = selectedOutcome === idx;
@@ -475,7 +687,11 @@ export function MarketDetailPage({
                           key={`${label}-${idx}`}
                           type="button"
                           className={`btn ${active ? "btn-yes" : ""}`}
-                          style={{ width: "100%", justifyContent: "space-between", padding: "10px 14px" }}
+                          style={{
+                            width: "100%",
+                            justifyContent: "space-between",
+                            padding: "10px 14px",
+                          }}
                           onClick={() => setSelectedOutcome(idx)}
                         >
                           <span>
@@ -569,7 +785,7 @@ export function MarketDetailPage({
                   type="button"
                   className="btn btn-pill btn-white btn-lg"
                   style={{ width: "100%", whiteSpace: "normal", textAlign: "center" }}
-                  disabled={busy}
+                  disabled={busy || needsGas}
                   onClick={submitTrade}
                 >
                   <Lock size={15} weight="bold" />
@@ -577,8 +793,18 @@ export function MarketDetailPage({
                 </button>
 
                 <p className="t-xs subtle" style={{ margin: 0 }}>
-                  Your chosen option index and stake are encrypted inside your browser and written
-                  symmetrically across all {market.outcomes.length} pools.
+                  {viewMode === "public" ? (
+                    <>
+                      Public view: onchain observers see only{" "}
+                      <span className="redacted-val">your choice &amp; amount</span> written evenly
+                      across all {market.outcomes.length} slots.
+                    </>
+                  ) : (
+                    <>
+                      Your choice and stake are encrypted inside your browser and written evenly
+                      across all {market.outcomes.length} outcome pools.
+                    </>
+                  )}
                 </p>
               </>
             )}

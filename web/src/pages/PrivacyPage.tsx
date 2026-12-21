@@ -99,7 +99,7 @@ export function PrivacyPage({ activeVeilAddress, logs, onOverrideAddress }: Prop
             <tr>
               <td className="t-sm">Live odds inside current batch</td>
               <td><span className="badge badge-orchid"><Lock size={11} weight="fill" /> Batch sealed</span></td>
-              <td className="t-sm muted">Decrypts only after K trades outside closing tail buffer</td>
+              <td className="t-sm muted">Odds update every 3+ trades (K-anonymous batch) outside closing tail buffer</td>
             </tr>
             <tr>
               <td className="t-sm">Payouts, refunds, and losing positions</td>

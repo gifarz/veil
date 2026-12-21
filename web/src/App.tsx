@@ -29,10 +29,9 @@ import {
   type SimState,
 } from "./lib/simulator";
 import {
-  encryptBetInputs,
-  publicDecryptHandleArray,
   readAllMarkets,
   readLiveBnbUsdPrice,
+  readMarketHistory,
   readPositionHandles,
   readUserTokenState,
   txCancelMarket,
@@ -47,14 +46,13 @@ import {
   txResolveWithOracle,
   txSetOperator,
   txWrapUsdc,
-  userDecryptHandles,
-} from "./lib/fhe";
+} from "./lib/chain";
 import { Navbar } from "./components/Navbar";
 import { BrandMark } from "./components/BrandMark";
 import { VaultraHero } from "./components/VaultraHero";
 import { MarketsPage } from "./pages/MarketsPage";
 import { MarketDetailPage, type FheProgress } from "./pages/MarketDetailPage";
-import { ShieldPage } from "./pages/ShieldPage";
+import { ShieldPage, type OnboardingProgress } from "./pages/ShieldPage";
 import { PortfolioPage } from "./pages/PortfolioPage";
 import { CreateMarketPage } from "./pages/CreateMarketPage";
 import { PrivacyPage } from "./pages/PrivacyPage";
@@ -62,9 +60,13 @@ import type {
   ActivityLog,
   DecryptedPosition,
   MarketData,
+  MarketHistory,
   PositionHandles,
   WalletState,
 } from "./types";
+
+// Lazy-load @zama-fhe/sdk so the initial landing page bundle stays fast and tiny.
+const loadFheClient = () => import("./lib/fheClient");
 
 function makeLog(
   label: string,
@@ -91,6 +93,7 @@ async function decryptPublicWithRetry(
   handles: Hex[],
   attempts = 5
 ) {
+  const { publicDecryptHandleArray } = await loadFheClient();
   let lastErr: unknown;
   for (let i = 0; i < attempts; i++) {
     try {
@@ -117,6 +120,10 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [loadingMarkets, setLoadingMarkets] = useState(false);
   const [fheProgress, setFheProgress] = useState<FheProgress>({ step: 0, label: "" });
+  const [onboardingProgress, setOnboardingProgress] = useState<OnboardingProgress>({
+    step: 0,
+    label: "",
+  });
   const [toast, setToast] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const [logs, setLogs] = useState<ActivityLog[]>([
     makeLog(
@@ -137,6 +144,9 @@ export default function App() {
 
   // Live Chain 97 state
   const [liveMarkets, setLiveMarkets] = useState<MarketData[]>([]);
+  const [liveHistoryByMarket, setLiveHistoryByMarket] = useState<Record<number, MarketHistory>>({});
+  const [liveLastTxByMarket, setLiveLastTxByMarket] = useState<Record<number, string>>({});
+  const [liveNativeBal, setLiveNativeBal] = useState<bigint>(1n);
   const [liveUsdcBal, setLiveUsdcBal] = useState<bigint>(0n);
   const [liveCusdcHandle, setLiveCusdcHandle] = useState<string>("0x" + "0".repeat(64));
   const [liveCusdcDecrypted, setLiveCusdcDecrypted] = useState<bigint | null>(null);
@@ -163,6 +173,31 @@ export default function App() {
 
   const wrongChain = wallet.connected && wallet.chainId !== BSC_TESTNET_CHAIN_ID;
 
+  const refreshMarketHistory = useCallback(
+    async (marketId: number, marketsList?: MarketData[]) => {
+      if (isSim || !activeVeilAddr) return;
+      const list = marketsList ?? liveMarkets;
+      const m = list.find((x) => x.id === marketId);
+      if (!m) return;
+      try {
+        const hist = await readMarketHistory(
+          activeVeilAddr,
+          marketId,
+          m.minBatchSize,
+          m.outcomes,
+          wallet.address
+        );
+        setLiveHistoryByMarket((prev) => ({ ...prev, [marketId]: hist }));
+        if (hist.lastBetTxByUser) {
+          setLiveLastTxByMarket((prev) => ({ ...prev, [marketId]: hist.lastBetTxByUser! }));
+        }
+      } catch {
+        // Non-fatal: public RPCs may briefly throttle getLogs
+      }
+    },
+    [isSim, activeVeilAddr, liveMarkets, wallet.address]
+  );
+
   const refreshLive = useCallback(async () => {
     if (isSim || !activeVeilAddr) return;
     setLoadingMarkets(true);
@@ -180,6 +215,7 @@ export default function App() {
         setLiveUsdcBal(tok.usdcBalance);
         setLiveCusdcHandle(tok.cusdcHandle);
         setLiveOperator(tok.operatorApproved);
+        setLiveNativeBal(tok.nativeBalance);
 
         const posMap: Record<number, PositionHandles> = {};
         await Promise.all(
@@ -189,18 +225,28 @@ export default function App() {
         );
         setLiveHandles(posMap);
       }
+
+      if (route.page === "market-detail") {
+        void refreshMarketHistory(route.marketId, markets);
+      }
     } catch (err) {
       addLog("RPC refresh error", (err as Error).message, "error");
     } finally {
       setLoadingMarkets(false);
     }
-  }, [isSim, activeVeilAddr, wallet.address, addLog]);
+  }, [isSim, activeVeilAddr, wallet.address, route, addLog, refreshMarketHistory]);
 
   useEffect(() => {
     if (!isSim && activeVeilAddr) {
       void refreshLive();
     }
-  }, [isSim, activeVeilAddr, refreshLive]);
+  }, [isSim, activeVeilAddr, wallet.address]);
+
+  useEffect(() => {
+    if (!isSim && activeVeilAddr && route.page === "market-detail" && liveMarkets.length > 0) {
+      void refreshMarketHistory(route.marketId, liveMarkets);
+    }
+  }, [route, isSim, activeVeilAddr, liveMarkets.length]);
 
   const runAction = async (label: string, fn: () => Promise<void>) => {
     setBusy(true);
@@ -211,6 +257,7 @@ export default function App() {
       addLog(`${label} failed`, msg, "error");
       notify("error", msg);
       setFheProgress({ step: 0, label: "" });
+      setOnboardingProgress({ step: 0, label: "" });
     } finally {
       setBusy(false);
     }
@@ -252,6 +299,13 @@ export default function App() {
       addLog("Interactive demo enabled", "Running local browser simulation", "info");
       notify("ok", "Switched to interactive browser demo");
     }
+  };
+
+  const handleTryDemo = () => {
+    setIsSim(true);
+    addLog("Demo mode started", "Exploring Veil without a wallet", "info");
+    notify("ok", "Demo mode active — no wallet needed");
+    navigate({ page: "markets" });
   };
 
   const onMint = async (amount: bigint) => {
@@ -304,6 +358,56 @@ export default function App() {
     });
   };
 
+  const onGetStarted = async (wrapAmount: bigint) => {
+    await runAction("Get started", async () => {
+      if (isSim) {
+        setOnboardingProgress({ step: 1, label: "Minting 1,000 test USDC..." });
+        await wait(240);
+        let next = simMintUsdc(sim, 1_000n * 1_000_000n);
+        setOnboardingProgress({ step: 2, label: `Wrapping ${formatUsdc(wrapAmount, 0)} USDC to private cUSDC...` });
+        await wait(260);
+        next = simWrapUsdc(next, wrapAmount);
+        setOnboardingProgress({ step: 3, label: "Enabling private trading..." });
+        await wait(220);
+        next = simSetOperator(next, true);
+        setSim(next);
+        setSimCusdcRevealed(true);
+        setOnboardingProgress({ step: 4, label: "All set! You can trade privately now." });
+        addLog("Quick setup done (demo)", `Minted, shielded ${formatUsdc(wrapAmount, 0)} cUSDC, enabled trading`, "encrypt");
+        notify("ok", "Setup complete — ready to trade privately");
+        return;
+      }
+
+      if (!wallet.address || !activeVeilAddr) throw new Error("Connect your wallet first.");
+      const account = wallet.address as Address;
+
+      if (liveUsdcBal < wrapAmount) {
+        setOnboardingProgress({ step: 1, label: "Step 1/3: Minting 1,000 test USDCMock..." });
+        const mintHash = await txMintUsdc(account, 1_000n * 1_000_000n);
+        addLog("Faucet minted", "1,000 USDCMock", "tx", mintHash);
+      }
+
+      setOnboardingProgress({
+        step: 2,
+        label: `Step 2/3: Approving & wrapping ${formatUsdc(wrapAmount, 0)} USDC into private cUSDC...`,
+      });
+      const wrapHash = await txWrapUsdc(account, wrapAmount);
+      addLog("Shielded to cUSDC", `${formatUsdc(wrapAmount, 0)} cUSDC`, "tx", wrapHash);
+      setLiveCusdcDecrypted(null);
+
+      if (!liveOperator) {
+        setOnboardingProgress({ step: 3, label: "Step 3/3: Enabling private trading..." });
+        const opHash = await txSetOperator(account, activeVeilAddr);
+        addLog("Operator approved", `VeilMarket ${shortAddr(activeVeilAddr)}`, "tx", opHash);
+        setLiveOperator(true);
+      }
+
+      setOnboardingProgress({ step: 4, label: "All set! Ready for encrypted trades." });
+      notify("ok", "Setup complete — ready to trade privately");
+      await refreshLive();
+    });
+  };
+
   const onDecryptCusdc = async () => {
     await runAction("Reveal balance", async () => {
       if (isSim) {
@@ -312,6 +416,7 @@ export default function App() {
         return;
       }
       if (!wallet.address) throw new Error("Connect your wallet first.");
+      const { userDecryptHandles } = await loadFheClient();
       const res = await userDecryptHandles(wallet.address as Address, [
         { handle: liveCusdcHandle as Hex, contractAddress: ADDRESSES.CUSDC_MOCK },
       ]);
@@ -324,11 +429,11 @@ export default function App() {
   const onPlaceBet = async (marketId: number, outcomeIndex: number, amount: bigint) => {
     await runAction("Encrypted trade", async () => {
       if (isSim) {
-        setFheProgress({ step: 1, label: "Encrypting outcome index and stake" });
+        setFheProgress({ step: 1, label: "Encrypting outcome choice and stake" });
         await wait(240);
         setFheProgress({ step: 2, label: "Generating zero knowledge input proof" });
         await wait(260);
-        setFheProgress({ step: 3, label: "Updating all outcome slots symmetrically" });
+        setFheProgress({ step: 3, label: "Updating all outcome slots evenly" });
         await wait(240);
         const { next, transferred } = simPlaceBet(sim, marketId, outcomeIndex, amount);
         setSim(next);
@@ -348,7 +453,7 @@ export default function App() {
         } else {
           addLog(
             "Trade sealed (demo)",
-            `Market #${marketId} updated symmetrically across all outcomes`,
+            `Market #${marketId} updated evenly across all outcomes`,
             "encrypt"
           );
           notify("ok", `Encrypted trade sealed in market #${marketId}`);
@@ -366,7 +471,8 @@ export default function App() {
         setLiveOperator(true);
       }
 
-      setFheProgress({ step: 2, label: "Encrypting euint8 choice and ZK proof" });
+      setFheProgress({ step: 2, label: "Loading Zama FHE & encrypting choice" });
+      const { encryptBetInputs } = await loadFheClient();
       const { encOutcomeIndex, encAmount, inputProof } = await encryptBetInputs(
         activeVeilAddr,
         account,
@@ -384,6 +490,7 @@ export default function App() {
         inputProof
       );
 
+      setLiveLastTxByMarket((prev) => ({ ...prev, [marketId]: hash }));
       setFheProgress({ step: 4, label: "Trade sealed onchain" });
       setLiveCusdcDecrypted(null);
       addLog("Trade confirmed", `Market #${marketId} sealed on Chain 97`, "tx", hash);
@@ -560,6 +667,7 @@ export default function App() {
         })),
         { handle: h.payoutHandle as Hex, contractAddress: activeVeilAddr },
       ];
+      const { userDecryptHandles } = await loadFheClient();
       const res = await userDecryptHandles(account, items);
       const d: DecryptedPosition = {
         stakes: h.stakeHandles.map((handle) => res[handle as Hex] ?? 0n),
@@ -597,6 +705,12 @@ export default function App() {
   };
 
   const markets: MarketData[] = isSim ? sim.markets : liveMarkets;
+  const featuredMarket =
+    markets.find((m) => m.id === 0 && m.status === "Open") ||
+    markets.find((m) => m.status === "Open" && m.outcomes.length >= 3) ||
+    markets[0] ||
+    null;
+
   const bnbUsdPrice = isSim ? sim.bnbUsdPrice : liveBnbPrice;
   const cusdcBalance = isSim
     ? simCusdcRevealed
@@ -607,6 +721,14 @@ export default function App() {
     ? Object.fromEntries(sim.markets.map((m) => [m.id, getSimPositionHandles(sim, m.id)]))
     : liveHandles;
   const decryptedByMarket = isSim ? simDecryptedByMarket : liveDecrypted;
+
+  const activeDetailMarketId = route.page === "market-detail" ? route.marketId : -1;
+  const detailHistory: MarketHistory | null = isSim
+    ? (() => {
+        const sm = sim.markets.find((x) => x.id === activeDetailMarketId);
+        return sm ? { events: sm.simEvents, snapshots: sm.simSnapshots } : null;
+      })()
+    : liveHistoryByMarket[activeDetailMarketId] ?? null;
 
   return (
     <>
@@ -632,8 +754,10 @@ export default function App() {
             <VaultraHero
               isLive={!isSim}
               marketCount={markets.length}
+              featuredMarket={featuredMarket}
               bnbUsdPrice={bnbUsdPrice}
               onNavigate={navigate}
+              onTryDemo={handleTryDemo}
             />
           )}
 
@@ -643,15 +767,20 @@ export default function App() {
               loading={loadingMarkets}
               bnbUsdPrice={bnbUsdPrice}
               isSim={isSim}
+              connected={wallet.connected}
               onOpenMarket={(marketId) => navigate({ page: "market-detail", marketId })}
               onCreateMarket={() => navigate({ page: "create" })}
+              onTryDemo={handleTryDemo}
             />
           )}
 
           {route.page === "market-detail" && (
             <MarketDetailPage
               market={markets.find((m) => m.id === route.marketId) || null}
+              history={detailHistory}
+              positionHandles={handlesByMarket[route.marketId] || null}
               bnbUsdPrice={bnbUsdPrice}
+              nativeBalance={isSim ? 1n : liveNativeBal}
               cusdcBalance={cusdcBalance}
               busy={busy}
               fheProgress={fheProgress}
@@ -664,6 +793,7 @@ export default function App() {
               onGoPortfolio={() => navigate({ page: "portfolio" })}
               onConnect={handleConnect}
               onSwitchChain={handleSwitchChain}
+              onRefreshHistory={(id) => void refreshMarketHistory(id)}
               onPlaceBet={onPlaceBet}
               onRevealBatchOdds={onRevealBatchOdds}
               onResolveAndSettle={onResolveAndSettle}
@@ -675,16 +805,20 @@ export default function App() {
             <ShieldPage
               isSim={isSim}
               connected={wallet.connected}
+              nativeBalance={isSim ? 1n : liveNativeBal}
               usdcBalance={isSim ? sim.usdcBalance : liveUsdcBal}
               cusdcBalance={cusdcBalance}
               cusdcHandle={isSim ? sim.cusdcHandle : liveCusdcHandle}
               operatorApproved={isSim ? sim.operatorApproved : liveOperator}
               busy={busy}
+              onboardingProgress={onboardingProgress}
               onMint={onMint}
               onWrap={onWrap}
               onApproveOperator={onApproveOperator}
+              onGetStarted={onGetStarted}
               onDecryptCusdc={onDecryptCusdc}
               onConnect={handleConnect}
+              onTryDemo={handleTryDemo}
               onGoMarkets={() => navigate({ page: "markets" })}
             />
           )}
@@ -694,6 +828,8 @@ export default function App() {
               markets={markets}
               handlesByMarket={handlesByMarket}
               decryptedByMarket={decryptedByMarket}
+              lastTxByMarket={liveLastTxByMarket}
+              walletAddress={wallet.address}
               busy={busy}
               onDecryptPosition={onDecryptPosition}
               onClaim={onClaim}
@@ -743,7 +879,13 @@ export default function App() {
               <button
                 type="button"
                 className="t-xs"
-                style={{ background: "transparent", border: "none", color: "#d4d4d8", cursor: "pointer", padding: 0 }}
+                style={{
+                  background: "transparent",
+                  border: "none",
+                  color: "#d4d4d8",
+                  cursor: "pointer",
+                  padding: 0,
+                }}
                 onClick={() => navigate({ page: "privacy" })}
               >
                 Privacy &amp; Logs
@@ -751,7 +893,13 @@ export default function App() {
               <button
                 type="button"
                 className="t-xs"
-                style={{ background: "transparent", border: "none", color: "#d4d4d8", cursor: "pointer", padding: 0 }}
+                style={{
+                  background: "transparent",
+                  border: "none",
+                  color: "#d4d4d8",
+                  cursor: "pointer",
+                  padding: 0,
+                }}
                 onClick={() => navigate({ page: "markets" })}
               >
                 Markets

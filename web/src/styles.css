@@ -712,7 +712,7 @@ a:hover {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 104px 20px 132px;
+  padding: 98px 20px 116px;
   overflow: hidden;
   text-align: center;
   background: var(--bg-void);
@@ -1161,6 +1161,84 @@ a:hover {
   -webkit-backdrop-filter: blur(12px);
 }
 
+/* Featured Live Market Card inside Hero */
+.v-featured-card {
+  width: 100%;
+  max-width: 680px;
+  margin-top: 14px;
+  padding: 18px 20px;
+  border-radius: var(--r-xl);
+  background: rgba(10, 10, 10, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.1),
+    0 24px 60px rgba(0, 0, 0, 0.68);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  cursor: pointer;
+  transition: transform 320ms var(--ease-vaultra), border-color 320ms var(--ease-vaultra), background 320ms var(--ease-vaultra);
+}
+
+.v-featured-card:hover {
+  transform: translateY(-2px);
+  border-color: rgba(255, 255, 255, 0.45);
+  background: rgba(20, 20, 20, 0.84);
+}
+
+.v-featured-outcomes {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  width: 100%;
+}
+
+.v-featured-pill {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: var(--r-md);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--border-subtle);
+}
+
+/* Redacted blur for Public View (what BscScan sees) */
+.redacted-val {
+  display: inline-block;
+  filter: blur(5px);
+  user-select: none;
+  color: #a1a1aa;
+  letter-spacing: 0.04em;
+}
+
+/* Sealed Trade Activity Feed */
+.activity-feed {
+  display: flex;
+  flex-direction: column;
+  max-height: 290px;
+  overflow-y: auto;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border-subtle);
+  background: rgba(0, 0, 0, 0.72);
+}
+
+.activity-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 14px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.activity-row:last-child {
+  border-bottom: none;
+}
+
 /* Responsive */
 @media (max-width: 1020px) {
   .v-nav-inner {
@@ -1189,6 +1267,9 @@ a:hover {
 }
 
 @media (max-width: 720px) {
+  .v-featured-outcomes {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
   .v-coin {
     width: 40px;
     height: 40px;
