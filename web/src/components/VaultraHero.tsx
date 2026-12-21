@@ -93,7 +93,7 @@ export function VaultraHero({ isLive, marketCount, bnbUsdPrice, onNavigate }: Pr
 
       const cx = width * 0.5;
       const radius = Math.max(220, Math.min(width * 0.36, 460));
-      const cy = height * 0.96 + radius * 0.18;
+      const cy = height * 1.0 + radius * 0.22;
       const rotY = prefersReduced ? 0.35 : t * 0.00018 + smoothX;
       const rotX = 0.28 + smoothY;
 
@@ -308,8 +308,8 @@ export function VaultraHero({ isLive, marketCount, bnbUsdPrice, onNavigate }: Pr
             </span>
           </div>
 
-          <h1 className="h-hero vaultra-gradient-text v-h1-entry">
-            Confidential Prediction Markets
+          <h1 className="h-hero vaultra-gradient-text v-h1-entry" style={{ fontSize: "clamp(30px, 4.2vw, 58px)" }}>
+            Confidential Markets
             <br />
             For Every Private Conviction
           </h1>
@@ -339,27 +339,27 @@ export function VaultraHero({ isLive, marketCount, bnbUsdPrice, onNavigate }: Pr
           </div>
         </div>
 
-        {/* Bottom scroll cue with crisp token marks */}
-        <button
-          type="button"
-          className="v-cue v-cue-entry"
-          aria-label="Explore Veil pages"
-          onClick={() => exploreRef.current?.scrollIntoView({ behavior: "smooth" })}
-        >
-          <div className="row" style={{ gap: 18, alignItems: "center" }}>
-            <span className="row" style={{ gap: 5, color: "rgba(255,255,255,0.76)" }}>
+        {/* Bottom scroll cue with symmetric center alignment */}
+        <div className="v-cue-wrap">
+          <button
+            type="button"
+            className="v-cue v-cue-entry"
+            aria-label="Explore Veil pages"
+            onClick={() => exploreRef.current?.scrollIntoView({ behavior: "smooth" })}
+          >
+            <span className="v-cue-left">
               <CusdcLogo size={15} />
               <span className="mono t-xs">cUSDC</span>
             </span>
             <div className="v-cue-mouse">
               <div className="v-cue-wheel" />
             </div>
-            <span className="row" style={{ gap: 5, color: "rgba(255,255,255,0.76)" }}>
+            <span className="v-cue-right">
               <BnbLogo size={15} />
               <span className="mono t-xs">BNB</span>
             </span>
-          </div>
-        </button>
+          </button>
+        </div>
       </section>
 
       {/* Dedicated Pages Portal Strip */}
