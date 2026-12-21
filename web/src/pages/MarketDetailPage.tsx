@@ -6,8 +6,6 @@ import {
   Clock,
   ArrowsClockwise,
   WarningCircle,
-  TrendUp,
-  TrendDown,
   ShieldCheck,
 } from "@phosphor-icons/react";
 import { formatUsdc, parseUsdc, shortAddr, shortHandle } from "../config/contracts";
@@ -33,9 +31,9 @@ interface Props {
   onGoPortfolio: () => void;
   onConnect: () => void;
   onSwitchChain: () => void;
-  onPlaceBet: (marketId: number, isYes: boolean, amount: bigint) => Promise<void>;
+  onPlaceBet: (marketId: number, outcomeIndex: number, amount: bigint) => Promise<void>;
   onRevealBatchOdds: (marketId: number) => Promise<void>;
-  onResolveAndSettle: (marketId: number, yesWon?: boolean) => Promise<void>;
+  onResolveAndSettle: (marketId: number, winningOutcome?: number) => Promise<void>;
   onCancel: (marketId: number) => Promise<void>;
 }
 
@@ -73,10 +71,16 @@ export function MarketDetailPage({
   onResolveAndSettle,
   onCancel,
 }: Props) {
-  const [side, setSide] = useState<boolean>(true);
+  const [selectedOutcome, setSelectedOutcome] = useState<number>(0);
+  const [resolveChoice, setResolveChoice] = useState<number>(0);
   const [amountInput, setAmountInput] = useState("100");
   const [ticketError, setTicketError] = useState<string | null>(null);
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
+
+  useEffect(() => {
+    setSelectedOutcome(0);
+    setResolveChoice(0);
+  }, [market?.id]);
 
   useEffect(() => {
     const id = setInterval(() => setNowSec(Math.floor(Date.now() / 1000)), 10000);
@@ -97,17 +101,10 @@ export function MarketDetailPage({
     );
   }
 
-  const snapTotal = market.publicSnapshotYes + market.publicSnapshotNo;
-  const yesPct = snapTotal > 0n ? Number((market.publicSnapshotYes * 10000n) / snapTotal) / 100 : 50;
-  const noPct = snapTotal > 0n ? 100 - yesPct : 50;
-  const yesMult =
-    snapTotal > 0n && market.publicSnapshotYes > 0n
-      ? Number(snapTotal) / Number(market.publicSnapshotYes)
-      : null;
-  const noMult =
-    snapTotal > 0n && market.publicSnapshotNo > 0n
-      ? Number(snapTotal) / Number(market.publicSnapshotNo)
-      : null;
+  const snapTotal = market.publicSnapshotPools.reduce((a, b) => a + b, 0n);
+  const selectedPool = market.publicSnapshotPools[selectedOutcome] ?? 0n;
+  const selectedMult =
+    snapTotal > 0n && selectedPool > 0n ? Number(snapTotal) / Number(selectedPool) : null;
 
   const canRevealBatch =
     market.snapshotPending ||
@@ -118,9 +115,8 @@ export function MarketDetailPage({
   let estimatedPayout: string | null = null;
   try {
     const stake = parseUsdc(amountInput);
-    const mult = side ? yesMult : noMult;
-    if (mult && mult > 0) {
-      estimatedPayout = `${formatUsdc(BigInt(Math.round(Number(stake) * mult)))} cUSDC`;
+    if (selectedMult && selectedMult > 0) {
+      estimatedPayout = `${formatUsdc(BigInt(Math.round(Number(stake) * selectedMult)))} cUSDC`;
     }
   } catch {
     estimatedPayout = null;
@@ -144,7 +140,7 @@ export function MarketDetailPage({
     }
     try {
       const amt = parseUsdc(amountInput);
-      await onPlaceBet(market.id, side, amt);
+      await onPlaceBet(market.id, selectedOutcome, amt);
     } catch (err) {
       setTicketError((err as Error).message);
     }
@@ -153,17 +149,15 @@ export function MarketDetailPage({
   const ctaLabel = () => {
     if (!isSim && !connected) return "Connect wallet to trade";
     if (!isSim && wrongChain) return "Switch to BNB Testnet";
-    if (!operatorApproved) {
-      return `Enable and place encrypted ${side ? "YES" : "NO"} trade`;
-    }
-    return `Place encrypted ${side ? "YES" : "NO"} trade`;
+    const label = market.outcomes[selectedOutcome] || `Option ${selectedOutcome}`;
+    if (!operatorApproved) return `Enable & bet on ${label}`;
+    return `Place encrypted bet on ${label}`;
   };
 
   const dots = Math.min(Math.max(market.minBatchSize, 3), 8);
 
   return (
     <div className="page-shell stack-lg page-enter">
-      {/* Breadcrumb & meta */}
       <div className="row-between">
         <button type="button" className="btn btn-pill btn-sm" onClick={onBack}>
           <ArrowLeft size={14} />
@@ -181,17 +175,18 @@ export function MarketDetailPage({
       </div>
 
       <div className="terminal-grid">
-        {/* Left: Market Context, Batch Odds & Settlement */}
+        {/* Left: Market Context, Outcome Odds Breakdown & Settlement */}
         <div className="stack-md">
           <div className="glass-card stack-md">
             <div className="row-between">
               <div className="row">
                 <span className="badge badge-orchid mono">Market #{market.id}</span>
                 <span className="badge badge-blue">
-                  {market.resolutionType === "ChainlinkAboveOrEqual"
-                    ? `Chainlink BNB >= $${(Number(market.targetPrice) / 1e8).toFixed(2)}`
+                  {market.resolutionType === "ChainlinkBrackets"
+                    ? "Chainlink brackets"
                     : "Manual arbiter"}
                 </span>
+                <span className="badge">{market.outcomes.length} options</span>
               </div>
               <span
                 className={`badge ${
@@ -224,47 +219,81 @@ export function MarketDetailPage({
             </div>
           </div>
 
-          {/* K-Anonymous Batch Odds */}
+          {/* K-Anonymous Batch Odds Breakdown */}
           <div className="glass-card stack-md">
             <div className="row-between">
-              <h2 className="h-card">K anonymous batch odds</h2>
+              <h2 className="h-card">Outcomes &amp; batch odds</h2>
               <span className="t-xs mono muted">
                 {snapTotal > 0n
-                  ? `Verified at bet #${market.lastSnapshotBetCount}`
+                  ? `${formatUsdc(snapTotal)} cUSDC • bet #${market.lastSnapshotBetCount}`
                   : "Awaiting first batch"}
               </span>
             </div>
 
-            {snapTotal > 0n ? (
-              <div className="stack-sm">
-                <div className="odds-bar" style={{ height: 12 }}>
-                  <div className="odds-bar-yes" style={{ width: `${yesPct}%` }} />
-                  <div className="odds-bar-no" style={{ width: `${noPct}%` }} />
-                </div>
-                <div className="row-between mono">
-                  <div className="stack-xs" style={{ gap: 2 }}>
-                    <span className="t-xs muted">YES pool</span>
-                    <span style={{ color: "#ffffff", fontSize: 18, fontWeight: 600 }}>
-                      {yesPct.toFixed(1)}%
-                    </span>
-                    <span className="t-xs subtle">{formatUsdc(market.publicSnapshotYes)} cUSDC</span>
-                  </div>
-                  <div className="stack-xs" style={{ gap: 2, textAlign: "right" }}>
-                    <span className="t-xs muted">NO pool</span>
-                    <span style={{ color: "#a1a1aa", fontSize: 18, fontWeight: 600 }}>
-                      {noPct.toFixed(1)}%
-                    </span>
-                    <span className="t-xs subtle">{formatUsdc(market.publicSnapshotNo)} cUSDC</span>
-                  </div>
-                </div>
-              </div>
-            ) : (
-              <div className="inner-panel t-sm muted">
-                <Lock size={14} style={{ marginRight: 6, verticalAlign: "-2px" }} />
-                Live pool totals remain encrypted until at least {market.minBatchSize} trades
-                accumulate inside the current batch.
-              </div>
-            )}
+            <div className="stack-sm">
+              {market.outcomes.map((label, idx) => {
+                const pool = market.publicSnapshotPools[idx] ?? 0n;
+                const pct = snapTotal > 0n ? Number((pool * 1000n) / snapTotal) / 10 : 0;
+                const mult = snapTotal > 0n && pool > 0n ? Number(snapTotal) / Number(pool) : null;
+                const isSelected = selectedOutcome === idx;
+                const isWinner = market.status === "Settled" && market.winningOutcome === idx;
+
+                return (
+                  <button
+                    key={`${label}-${idx}`}
+                    type="button"
+                    className="inner-panel stack-xs"
+                    style={{
+                      width: "100%",
+                      textAlign: "left",
+                      cursor: market.status === "Open" ? "pointer" : "default",
+                      borderColor: isWinner
+                        ? "#ffffff"
+                        : isSelected && market.status === "Open"
+                        ? "#ffffff"
+                        : "var(--border-subtle)",
+                      background:
+                        isWinner || (isSelected && market.status === "Open")
+                          ? "rgba(255,255,255,0.08)"
+                          : "rgba(0,0,0,0.68)",
+                    }}
+                    onClick={() => {
+                      if (market.status === "Open") setSelectedOutcome(idx);
+                    }}
+                  >
+                    <div className="row-between">
+                      <div className="row">
+                        <span className="t-xs mono subtle">{idx + 1}.</span>
+                        <span style={{ fontWeight: 500, color: "#ffffff" }}>{label}</span>
+                        {isWinner && (
+                          <span className="badge badge-yes">
+                            <CheckCircle size={11} weight="fill" /> Winner
+                          </span>
+                        )}
+                      </div>
+                      <div className="row mono t-xs">
+                        {snapTotal > 0n ? (
+                          <>
+                            <span className="subtle">{formatUsdc(pool, 0)} cUSDC</span>
+                            {mult && <span className="muted">{mult.toFixed(2)}x</span>}
+                            <span style={{ color: "#ffffff", fontWeight: 600, minWidth: 44, textAlign: "right" }}>
+                              {pct.toFixed(1)}%
+                            </span>
+                          </>
+                        ) : (
+                          <span className="subtle">Sealed</span>
+                        )}
+                      </div>
+                    </div>
+                    {snapTotal > 0n && (
+                      <div className="odds-bar" style={{ height: 6 }}>
+                        <div className="odds-bar-yes" style={{ width: `${pct}%` }} />
+                      </div>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
 
             <div className="inner-panel row-between">
               <div className="row">
@@ -291,9 +320,10 @@ export function MarketDetailPage({
               </button>
             </div>
 
-            {market.snapshotPending && (
+            {market.snapshotPending && market.pendingSnapshotHandles?.[0] && (
               <div className="t-xs mono subtle">
-                Frozen handle {shortHandle(market.pendingSnapshotYesHandle || "")}
+                Frozen handle {shortHandle(market.pendingSnapshotHandles[0])} (+
+                {Math.max(0, market.pendingSnapshotHandles.length - 1)} more)
               </div>
             )}
           </div>
@@ -306,10 +336,9 @@ export function MarketDetailPage({
               <div className="stack-sm">
                 {!isResolvable ? (
                   <p className="t-sm muted" style={{ margin: 0 }}>
-                    {formatCountdown(market.resolutionTime, nowSec)}. Settlement opens at market
-                    close.
+                    {formatCountdown(market.resolutionTime, nowSec)}. Settlement opens at close.
                   </p>
-                ) : market.resolutionType === "ChainlinkAboveOrEqual" ? (
+                ) : market.resolutionType === "ChainlinkBrackets" ? (
                   <button
                     type="button"
                     className="btn btn-orchid"
@@ -319,24 +348,29 @@ export function MarketDetailPage({
                     Resolve and settle via Chainlink BNB/USD
                   </button>
                 ) : (
-                  <div className="row">
+                  <div className="stack-sm">
+                    <label className="t-xs muted" htmlFor="resolve-winner-select">
+                      Select winning outcome
+                    </label>
+                    <select
+                      id="resolve-winner-select"
+                      className="select"
+                      value={resolveChoice}
+                      onChange={(e) => setResolveChoice(Number(e.target.value))}
+                    >
+                      {market.outcomes.map((label, idx) => (
+                        <option key={label} value={idx}>
+                          {idx + 1}. {label}
+                        </option>
+                      ))}
+                    </select>
                     <button
                       type="button"
-                      className="btn btn-yes"
-                      style={{ flex: 1 }}
+                      className="btn btn-white"
                       disabled={busy}
-                      onClick={() => onResolveAndSettle(market.id, true)}
+                      onClick={() => onResolveAndSettle(market.id, resolveChoice)}
                     >
-                      Settle YES
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-no"
-                      style={{ flex: 1 }}
-                      disabled={busy}
-                      onClick={() => onResolveAndSettle(market.id, false)}
-                    >
-                      Settle NO
+                      Settle winning outcome: {market.outcomes[resolveChoice]}
                     </button>
                   </div>
                 )}
@@ -355,8 +389,8 @@ export function MarketDetailPage({
               <div className="stack-sm">
                 <div className="banner banner-orchid">
                   <span>
-                    Outcome locked: <strong>{market.outcome}</strong>. Pool totals await KMS
-                    decryption signature verification.
+                    Winner locked: <strong>{market.outcomes[market.winningOutcome]}</strong>. All{" "}
+                    {market.outcomes.length} pool handles await KMS verification.
                   </span>
                 </div>
                 <button
@@ -372,12 +406,9 @@ export function MarketDetailPage({
 
             {market.status === "Settled" && (
               <div className="row-between">
-                <span className="badge badge-orchid">
+                <span className="badge badge-yes">
                   <CheckCircle size={13} weight="fill" />
-                  Winner: {market.outcome}
-                </span>
-                <span className="t-xs mono muted">
-                  YES {formatUsdc(market.settledYesPool)} / NO {formatUsdc(market.settledNoPool)} cUSDC
+                  Winner: {market.outcomes[market.winningOutcome]}
                 </span>
                 <button type="button" className="btn btn-white btn-sm" onClick={onGoPortfolio}>
                   Claim in Portfolio
@@ -394,17 +425,16 @@ export function MarketDetailPage({
             )}
           </div>
 
-          {/* Protection summary */}
           <div className="grid-3">
             <div className="glass-card stack-xs">
               <ShieldCheck size={18} color="#FFFFFF" weight="duotone" />
-              <span className="t-sm" style={{ fontWeight: 500 }}>Batch threshold</span>
-              <span className="t-xs mono muted">K = {market.minBatchSize} min trades</span>
+              <span className="t-sm" style={{ fontWeight: 500 }}>Symmetric loop</span>
+              <span className="t-xs mono muted">All {market.outcomes.length} slots updated</span>
             </div>
             <div className="glass-card stack-xs">
               <Lock size={18} color="#D4D4D8" weight="duotone" />
-              <span className="t-sm" style={{ fontWeight: 500 }}>Tail buffer</span>
-              <span className="t-xs mono muted">{market.tailBuffer}s freeze</span>
+              <span className="t-sm" style={{ fontWeight: 500 }}>Index guard</span>
+              <span className="t-xs mono muted">Invalid index = 0 tx</span>
             </div>
             <div className="glass-card stack-xs">
               <CheckCircle size={18} color="#FFFFFF" weight="duotone" />
@@ -420,14 +450,14 @@ export function MarketDetailPage({
             <div className="row-between">
               <h2 className="h-card">Place encrypted trade</h2>
               <span className="badge badge-orchid">
-                <Lock size={11} weight="fill" /> Zero leak
+                <Lock size={11} weight="fill" /> euint8 sealed
               </span>
             </div>
 
             {market.status !== "Open" ? (
               <div className="inner-panel stack-sm" style={{ textAlign: "center", padding: 24 }}>
                 <p className="t-sm muted" style={{ margin: 0 }}>
-                  Trading is closed for this market ({market.status}).
+                  Trading is closed ({market.status}).
                 </p>
                 <button type="button" className="btn btn-white btn-sm" onClick={onGoPortfolio}>
                   Open Portfolio
@@ -435,44 +465,34 @@ export function MarketDetailPage({
               </div>
             ) : (
               <>
-                <div className="grid-2" style={{ gap: 10 }}>
-                  <button
-                    type="button"
-                    className={`btn ${side ? "btn-yes" : ""}`}
-                    style={{
-                      padding: 14,
-                      flexDirection: "column",
-                      alignItems: "flex-start",
-                    }}
-                    onClick={() => setSide(true)}
-                  >
-                    <span className="row">
-                      <TrendUp size={16} weight="bold" />
-                      YES
-                    </span>
-                    <span className="t-xs mono">
-                      {yesMult ? `${yesMult.toFixed(2)}x implied` : "Sealed odds"}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    className={`btn ${!side ? "btn-no" : ""}`}
-                    style={{
-                      padding: 14,
-                      flexDirection: "column",
-                      alignItems: "flex-start",
-                    }}
-                    onClick={() => setSide(false)}
-                  >
-                    <span className="row">
-                      <TrendDown size={16} weight="bold" />
-                      NO
-                    </span>
-                    <span className="t-xs mono">
-                      {noMult ? `${noMult.toFixed(2)}x implied` : "Sealed odds"}
-                    </span>
-                  </button>
+                <div className="stack-xs">
+                  <span className="t-xs muted">Select outcome (encrypted before broadcast)</span>
+                  <div className="stack-xs">
+                    {market.outcomes.map((label, idx) => {
+                      const active = selectedOutcome === idx;
+                      return (
+                        <button
+                          key={`${label}-${idx}`}
+                          type="button"
+                          className={`btn ${active ? "btn-yes" : ""}`}
+                          style={{ width: "100%", justifyContent: "space-between", padding: "10px 14px" }}
+                          onClick={() => setSelectedOutcome(idx)}
+                        >
+                          <span>
+                            {idx + 1}. {label}
+                          </span>
+                          <span className="t-xs mono muted">
+                            {snapTotal > 0n && (market.publicSnapshotPools[idx] ?? 0n) > 0n
+                              ? `${(
+                                  Number(snapTotal) /
+                                  Number(market.publicSnapshotPools[idx])
+                                ).toFixed(2)}x`
+                              : "Sealed"}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
 
                 <div className="stack-xs">
@@ -548,7 +568,7 @@ export function MarketDetailPage({
                 <button
                   type="button"
                   className="btn btn-pill btn-white btn-lg"
-                  style={{ width: "100%" }}
+                  style={{ width: "100%", whiteSpace: "normal", textAlign: "center" }}
                   disabled={busy}
                   onClick={submitTrade}
                 >
@@ -557,8 +577,8 @@ export function MarketDetailPage({
                 </button>
 
                 <p className="t-xs subtle" style={{ margin: 0 }}>
-                  Both direction and amount are encrypted in your browser and updated symmetrically
-                  onchain. Nobody can infer your side from calldata or gas usage.
+                  Your chosen option index and stake are encrypted inside your browser and written
+                  symmetrically across all {market.outcomes.length} pools.
                 </p>
               </>
             )}

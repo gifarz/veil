@@ -1,49 +1,43 @@
 export type MarketStatus = "Open" | "Resolving" | "Settled" | "Cancelled";
-export type ResolutionType = "ManualArbiter" | "ChainlinkAboveOrEqual";
-export type Outcome = "Unresolved" | "No" | "Yes";
+export type ResolutionType = "ManualArbiter" | "ChainlinkBrackets";
 
 export interface MarketData {
   id: number;
   question: string;
+  outcomes: string[];
   creator: string;
   resolver: string;
-  bettingDeadline: number; // unix sec
-  resolutionTime: number; // unix sec
-  tailBuffer: number; // sec
+  bettingDeadline: number;
+  resolutionTime: number;
+  tailBuffer: number;
   resolutionType: ResolutionType;
   priceFeed: string;
-  targetPrice: bigint; // 8 decimals for Chainlink
+  upperBounds: bigint[]; // 8 decimals, len == outcomes.length - 1
   resolvedPrice: bigint;
   status: MarketStatus;
-  outcome: Outcome;
+  winningOutcome: number;
+  hasOutcome: boolean;
   totalBetCount: number;
   minBatchSize: number;
   betsSinceSnapshot: number;
   lastSnapshotBetCount: number;
   snapshotPending: boolean;
-  publicSnapshotYes: bigint;
-  publicSnapshotNo: bigint;
+  publicSnapshotPools: bigint[];
   lastSnapshotAt: number;
-  settledYesPool: bigint;
-  settledNoPool: bigint;
-  // Pending handles for publicDecrypt
-  pendingSnapshotYesHandle?: string;
-  pendingSnapshotNoHandle?: string;
-  pendingSettlementYesHandle?: string;
-  pendingSettlementNoHandle?: string;
+  settledPools: bigint[];
+  pendingSnapshotHandles?: string[];
+  pendingSettlementHandles?: string[];
 }
 
 export interface PositionHandles {
   hasPosition: boolean;
   claimed: boolean;
-  yesStakeHandle: string;
-  noStakeHandle: string;
+  stakeHandles: string[];
   payoutHandle: string;
 }
 
 export interface DecryptedPosition {
-  yesStake: bigint;
-  noStake: bigint;
+  stakes: bigint[];
   payout: bigint;
 }
 

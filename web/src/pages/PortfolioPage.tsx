@@ -40,8 +40,8 @@ export function PortfolioPage({
           <div className="page-header-copy">
             <h1 className="h-page vaultra-gradient-text">Private Portfolio</h1>
             <p className="t-body">
-              Decrypt your encrypted stakes locally using your EIP 712 wallet signature and claim
-              confidential payouts in cUSDC.
+              Decrypt every encrypted outcome stake locally with your EIP 712 wallet signature and
+              claim confidential payouts in cUSDC.
             </p>
           </div>
         </div>
@@ -64,9 +64,7 @@ export function PortfolioPage({
         </div>
         <div className="glass-card stack-xs">
           <span className="t-xs muted">Revealed locally</span>
-          <span className="h-section mono" style={{ color: "#ffffff" }}>
-            {revealedCount}
-          </span>
+          <span className="h-section mono">{revealedCount}</span>
         </div>
       </div>
 
@@ -79,15 +77,11 @@ export function PortfolioPage({
           <div className="stack-xs">
             <h2 className="h-card">No encrypted positions yet</h2>
             <p className="t-sm muted" style={{ maxWidth: 440 }}>
-              Place your first trade on any open market and your ACL protected ciphertext handles
-              will appear here.
+              Place your first trade on any binary or multi outcome market and your ACL protected
+              ciphertext handles will appear here.
             </p>
           </div>
-          <button
-            type="button"
-            className="btn btn-pill btn-white"
-            onClick={onBrowseMarkets}
-          >
+          <button type="button" className="btn btn-pill btn-white" onClick={onBrowseMarkets}>
             Browse open markets
             <ArrowRight size={14} weight="bold" />
           </button>
@@ -106,6 +100,7 @@ export function PortfolioPage({
                   <div className="stack-xs">
                     <div className="row">
                       <span className="t-xs subtle mono">#{m.id}</span>
+                      <span className="badge">{m.outcomes.length} options</span>
                       <span
                         className={`badge ${
                           m.status === "Open"
@@ -157,26 +152,39 @@ export function PortfolioPage({
                 <div className="grid-2">
                   <div className="inner-panel stack-xs">
                     <span className="t-xs subtle">Onchain ciphertext handles</span>
-                    <div className="t-xs mono muted">YES {shortHandle(h.yesStakeHandle)}</div>
-                    <div className="t-xs mono muted">NO {shortHandle(h.noStakeHandle)}</div>
+                    {m.outcomes.map((label, idx) => (
+                      <div key={`${label}-${idx}`} className="t-xs mono muted row-between">
+                        <span>{label}</span>
+                        <span>{shortHandle(h.stakeHandles[idx] || "")}</span>
+                      </div>
+                    ))}
                     {h.claimed && (
-                      <div className="t-xs mono muted">PAY {shortHandle(h.payoutHandle)}</div>
+                      <div className="t-xs mono muted row-between">
+                        <span>Payout</span>
+                        <span>{shortHandle(h.payoutHandle)}</span>
+                      </div>
                     )}
                   </div>
 
                   <div className="inner-panel stack-xs">
-                    <span className="t-xs subtle">Decrypted amounts (browser only)</span>
+                    <span className="t-xs subtle">Decrypted stakes (browser only)</span>
                     {d ? (
                       <>
-                        <div className="t-sm mono" style={{ color: "#ffffff" }}>
-                          YES stake: {formatUsdc(d.yesStake)} cUSDC
-                        </div>
-                        <div className="t-sm mono" style={{ color: "#a1a1aa" }}>
-                          NO stake: {formatUsdc(d.noStake)} cUSDC
-                        </div>
+                        {m.outcomes.map((label, idx) => (
+                          <div key={`${label}-${idx}`} className="t-sm mono row-between">
+                            <span className="muted">{label}</span>
+                            <span style={{ color: (d.stakes[idx] ?? 0n) > 0n ? "#ffffff" : "#71717a" }}>
+                              {formatUsdc(d.stakes[idx] ?? 0n)} cUSDC
+                            </span>
+                          </div>
+                        ))}
                         {h.claimed && (
-                          <div className="t-sm mono" style={{ color: "#e4e4e7" }}>
-                            Paid: {formatUsdc(d.payout)} cUSDC
+                          <div
+                            className="t-sm mono row-between"
+                            style={{ borderTop: "1px solid var(--border-subtle)", paddingTop: 6, color: "#ffffff" }}
+                          >
+                            <span>Paid</span>
+                            <span>{formatUsdc(d.payout)} cUSDC</span>
                           </div>
                         )}
                       </>

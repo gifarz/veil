@@ -15,25 +15,20 @@ import {
 } from "viem";
 import { bscTestnet as viemBscTestnet } from "viem/chains";
 
-import VeilMarketAbi from "../abi/VeilMarket.json";
+import VeilMarketV2Abi from "../abi/VeilMarketV2.json";
 import USDCMockAbi from "../abi/USDCMock.json";
 import ConfidentialUSDCMockAbi from "../abi/ConfidentialUSDCMock.json";
 import ChainlinkAbi from "../abi/IChainlinkAggregatorV3.json";
-import {
-  ADDRESSES,
-  BSC_TESTNET_PARAMS,
-  MAX_UINT48,
-} from "../config/contracts";
-import type { MarketData, MarketStatus, Outcome, PositionHandles, ResolutionType } from "../types";
+import { ADDRESSES, BSC_TESTNET_PARAMS, MAX_UINT48 } from "../config/contracts";
+import type { MarketData, MarketStatus, PositionHandles, ResolutionType } from "../types";
 
-const VEIL_ABI = VeilMarketAbi as Abi;
+const VEIL_ABI = VeilMarketV2Abi as Abi;
 const USDC_ABI = USDCMockAbi as Abi;
 const CUSDC_ABI = ConfidentialUSDCMockAbi as Abi;
 const CHAINLINK_ABI = ChainlinkAbi as Abi;
 
 const STATUS_MAP: MarketStatus[] = ["Open", "Resolving", "Settled", "Cancelled"];
-const RES_TYPE_MAP: ResolutionType[] = ["ManualArbiter", "ChainlinkAboveOrEqual"];
-const OUTCOME_MAP: Outcome[] = ["Unresolved", "No", "Yes"];
+const RES_TYPE_MAP: ResolutionType[] = ["ManualArbiter", "ChainlinkBrackets"];
 
 let cachedSdk: { account: string; sdk: ZamaSDK } | null = null;
 
@@ -45,9 +40,7 @@ export function getPublicClient() {
 }
 
 export function getWalletClient(account: Address) {
-  if (!window.ethereum) {
-    throw new Error("No EVM wallet detected");
-  }
+  if (!window.ethereum) throw new Error("No EVM wallet detected");
   return createWalletClient({
     account,
     chain: viemBscTestnet,
@@ -59,12 +52,10 @@ export function getZamaSdk(account: Address): ZamaSDK {
   if (cachedSdk && cachedSdk.account.toLowerCase() === account.toLowerCase()) {
     return cachedSdk.sdk;
   }
-  const publicClient = getPublicClient();
-  const walletClient = getWalletClient(account);
   const config = createConfig({
     chains: [bscTestnet],
-    publicClient,
-    walletClient,
+    publicClient: getPublicClient(),
+    walletClient: getWalletClient(account),
     ethereum: window.ethereum as EIP1193Provider,
     relayers: {
       [bscTestnet.id]: web({ offloadEncrypt: "auto" }),
@@ -79,20 +70,20 @@ export function getZamaSdk(account: Address): ZamaSDK {
 export async function encryptBetInputs(
   veilMarketAddress: Address,
   userAddress: Address,
-  isYes: boolean,
+  outcomeIndex: number,
   amount: bigint
-): Promise<{ encIsYes: Hex; encAmount: Hex; inputProof: Hex }> {
+): Promise<{ encOutcomeIndex: Hex; encAmount: Hex; inputProof: Hex }> {
   const sdk = getZamaSdk(userAddress);
   const res = await sdk.encrypt({
     values: [
-      { type: "ebool", value: isYes },
+      { type: "euint8", value: BigInt(outcomeIndex) },
       { type: "euint64", value: amount },
     ],
     contractAddress: veilMarketAddress,
     userAddress,
   });
   return {
-    encIsYes: res.encryptedValues[0],
+    encOutcomeIndex: res.encryptedValues[0],
     encAmount: res.encryptedValues[1],
     inputProof: res.inputProof,
   };
@@ -110,7 +101,6 @@ export async function userDecryptHandles(
     }
     return true;
   });
-
   if (nonZero.length === 0) return out;
 
   const sdk = getZamaSdk(account);
@@ -120,7 +110,6 @@ export async function userDecryptHandles(
       contractAddress: x.contractAddress,
     }))
   );
-
   for (const item of nonZero) {
     const val = decrypted[item.handle];
     out[item.handle] = typeof val === "bigint" ? val : BigInt(val ?? 0);
@@ -128,29 +117,23 @@ export async function userDecryptHandles(
   return out;
 }
 
-export async function publicDecryptHandles(
+export async function publicDecryptHandleArray(
   account: Address,
-  yesHandle: Hex,
-  noHandle: Hex
-): Promise<{ clearYes: bigint; clearNo: bigint; decryptionProof: Hex }> {
+  handles: Hex[]
+): Promise<{ clearValues: bigint[]; decryptionProof: Hex }> {
   const sdk = getZamaSdk(account);
-  const res = await sdk.decryption.decryptPublicValues([yesHandle, noHandle]);
-  const rawYes = res.clearValues[yesHandle];
-  const rawNo = res.clearValues[noHandle];
+  const res = await sdk.decryption.decryptPublicValues(handles);
   return {
-    clearYes: typeof rawYes === "bigint" ? rawYes : BigInt(rawYes ?? 0),
-    clearNo: typeof rawNo === "bigint" ? rawNo : BigInt(rawNo ?? 0),
+    clearValues: handles.map((h) => {
+      const v = res.clearValues[h];
+      return typeof v === "bigint" ? v : BigInt(v ?? 0);
+    }),
     decryptionProof: res.decryptionProof,
   };
 }
 
-// ---------------------------------------------------------------------------
-// On-Chain Reads (BSC Testnet Chain ID 97)
-// ---------------------------------------------------------------------------
-
 export async function readLiveBnbUsdPrice(): Promise<bigint> {
-  const client = getPublicClient();
-  const data = (await client.readContract({
+  const data = (await getPublicClient().readContract({
     address: ADDRESSES.CHAINLINK_BNB_USD,
     abi: CHAINLINK_ABI,
     functionName: "latestRoundData",
@@ -202,6 +185,7 @@ export async function readAllMarkets(veilMarketAddress: Address): Promise<Market
       }) as Promise<{
         id: bigint;
         question: string;
+        outcomes: string[];
         creator: string;
         resolver: string;
         bettingDeadline: bigint;
@@ -209,32 +193,32 @@ export async function readAllMarkets(veilMarketAddress: Address): Promise<Market
         tailBuffer: bigint;
         resolutionType: number;
         priceFeed: string;
-        targetPrice: bigint;
+        upperBounds: bigint[];
         resolvedPrice: bigint;
         status: number;
-        outcome: number;
+        winningOutcome: number;
+        hasOutcome: boolean;
         totalBetCount: number;
         minBatchSize: number;
         betsSinceSnapshot: number;
         lastSnapshotBetCount: number;
         snapshotPending: boolean;
-        publicSnapshotYes: bigint;
-        publicSnapshotNo: bigint;
+        publicSnapshotPools: bigint[];
         lastSnapshotAt: bigint;
-        settledYesPool: bigint;
-        settledNoPool: bigint;
+        settledPools: bigint[];
       }>,
       client.readContract({
         address: veilMarketAddress,
         abi: VEIL_ABI,
         functionName: "getPendingHandles",
         args: [i],
-      }) as Promise<readonly [boolean, Hex, Hex, boolean, Hex, Hex]>,
+      }) as Promise<readonly [boolean, Hex[], boolean, Hex[]]>,
     ]);
 
     markets.push({
       id: Number(mv.id),
       question: mv.question,
+      outcomes: [...mv.outcomes],
       creator: mv.creator,
       resolver: mv.resolver,
       bettingDeadline: Number(mv.bettingDeadline),
@@ -242,24 +226,21 @@ export async function readAllMarkets(veilMarketAddress: Address): Promise<Market
       tailBuffer: Number(mv.tailBuffer),
       resolutionType: RES_TYPE_MAP[mv.resolutionType] || "ManualArbiter",
       priceFeed: mv.priceFeed,
-      targetPrice: mv.targetPrice,
+      upperBounds: [...mv.upperBounds],
       resolvedPrice: mv.resolvedPrice,
       status: STATUS_MAP[mv.status] || "Open",
-      outcome: OUTCOME_MAP[mv.outcome] || "Unresolved",
+      winningOutcome: Number(mv.winningOutcome),
+      hasOutcome: mv.hasOutcome,
       totalBetCount: Number(mv.totalBetCount),
       minBatchSize: Number(mv.minBatchSize),
       betsSinceSnapshot: Number(mv.betsSinceSnapshot),
       lastSnapshotBetCount: Number(mv.lastSnapshotBetCount),
       snapshotPending: mv.snapshotPending,
-      publicSnapshotYes: mv.publicSnapshotYes,
-      publicSnapshotNo: mv.publicSnapshotNo,
+      publicSnapshotPools: [...mv.publicSnapshotPools],
       lastSnapshotAt: Number(mv.lastSnapshotAt),
-      settledYesPool: mv.settledYesPool,
-      settledNoPool: mv.settledNoPool,
-      pendingSnapshotYesHandle: pending[1],
-      pendingSnapshotNoHandle: pending[2],
-      pendingSettlementYesHandle: pending[4],
-      pendingSettlementNoHandle: pending[5],
+      settledPools: [...mv.settledPools],
+      pendingSnapshotHandles: [...pending[1]],
+      pendingSettlementHandles: [...pending[3]],
     });
   }
   return markets;
@@ -270,25 +251,19 @@ export async function readPositionHandles(
   marketId: number,
   user: Address
 ): Promise<PositionHandles> {
-  const client = getPublicClient();
-  const res = (await client.readContract({
+  const res = (await getPublicClient().readContract({
     address: veilMarketAddress,
     abi: VEIL_ABI,
     functionName: "getPositionHandles",
     args: [BigInt(marketId), user],
-  })) as readonly [boolean, boolean, Hex, Hex, Hex];
+  })) as readonly [boolean, boolean, Hex[], Hex];
   return {
     hasPosition: res[0],
     claimed: res[1],
-    yesStakeHandle: res[2],
-    noStakeHandle: res[3],
-    payoutHandle: res[4],
+    stakeHandles: [...res[2]],
+    payoutHandle: res[3],
   };
 }
-
-// ---------------------------------------------------------------------------
-// On-Chain Writes (BSC Testnet Chain ID 97)
-// ---------------------------------------------------------------------------
 
 async function sendAndWait(
   account: Address,
@@ -297,16 +272,14 @@ async function sendAndWait(
   functionName: string,
   args: readonly unknown[]
 ): Promise<Hex> {
-  const wallet = getWalletClient(account);
-  const pub = getPublicClient();
-  const hash = await wallet.writeContract({
+  const hash = await getWalletClient(account).writeContract({
     address,
     abi,
     functionName,
     args,
     account,
   });
-  await pub.waitForTransactionReceipt({ hash });
+  await getPublicClient().waitForTransactionReceipt({ hash });
   return hash;
 }
 
@@ -322,10 +295,7 @@ export async function txWrapUsdc(account: Address, amount: bigint): Promise<Hex>
   return sendAndWait(account, ADDRESSES.CUSDC_MOCK, CUSDC_ABI, "wrap", [account, amount]);
 }
 
-export async function txSetOperator(
-  account: Address,
-  veilMarketAddress: Address
-): Promise<Hex> {
+export async function txSetOperator(account: Address, veilMarketAddress: Address): Promise<Hex> {
   return sendAndWait(account, ADDRESSES.CUSDC_MOCK, CUSDC_ABI, "setOperator", [
     veilMarketAddress,
     MAX_UINT48,
@@ -337,33 +307,33 @@ export async function txCreateMarket(
   veilMarketAddress: Address,
   params: {
     question: string;
+    outcomes: string[];
     resolutionType: ResolutionType;
-    targetPriceUsd?: string;
+    upperBoundsUsd?: string[];
     minBatchSize: number;
-    durationSeconds?: number;
+    durationSeconds: number;
   }
 ): Promise<Hex> {
   const now = BigInt(Math.floor(Date.now() / 1000));
-  const duration = BigInt(Math.max(300, params.durationSeconds ?? 7 * 86400));
+  const duration = BigInt(Math.max(300, params.durationSeconds));
   const deadline = now + duration;
-  const resolutionTime = deadline;
-  const tailBuffer = duration <= 1800n ? 0n : 600n;
-  const isOracle = params.resolutionType === "ChainlinkAboveOrEqual";
-  const targetPrice = isOracle
-    ? BigInt(Math.round(Number(params.targetPriceUsd || "450") * 1e8))
-    : 0n;
+  const isOracle = params.resolutionType === "ChainlinkBrackets";
+  const upperBounds = isOracle
+    ? (params.upperBoundsUsd || []).map((v) => BigInt(Math.round(Number(v) * 1e8)))
+    : [];
 
   return sendAndWait(account, veilMarketAddress, VEIL_ABI, "createMarket", [
     {
       question: params.question,
+      outcomes: params.outcomes,
       resolver: account,
       bettingDeadline: deadline,
-      resolutionTime,
-      tailBuffer,
+      resolutionTime: deadline,
+      tailBuffer: duration <= 1800n ? 0n : 600n,
       minBatchSize: Math.max(3, params.minBatchSize),
       resolutionType: isOracle ? 1 : 0,
       priceFeed: isOracle ? ADDRESSES.CHAINLINK_BNB_USD : zeroAddress,
-      targetPrice,
+      upperBounds,
     },
   ]);
 }
@@ -372,13 +342,13 @@ export async function txPlaceBet(
   account: Address,
   veilMarketAddress: Address,
   marketId: number,
-  encIsYes: Hex,
+  encOutcomeIndex: Hex,
   encAmount: Hex,
   inputProof: Hex
 ): Promise<Hex> {
   return sendAndWait(account, veilMarketAddress, VEIL_ABI, "placeBet", [
     BigInt(marketId),
-    encIsYes,
+    encOutcomeIndex,
     encAmount,
     inputProof,
   ]);
@@ -398,14 +368,12 @@ export async function txFinalizeOddsSnapshot(
   account: Address,
   veilMarketAddress: Address,
   marketId: number,
-  clearYes: bigint,
-  clearNo: bigint,
+  clearPools: bigint[],
   decryptionProof: Hex
 ): Promise<Hex> {
   return sendAndWait(account, veilMarketAddress, VEIL_ABI, "finalizeOddsSnapshot", [
     BigInt(marketId),
-    clearYes,
-    clearNo,
+    clearPools,
     decryptionProof,
   ]);
 }
@@ -414,11 +382,11 @@ export async function txResolveManual(
   account: Address,
   veilMarketAddress: Address,
   marketId: number,
-  yesWon: boolean
+  winningOutcome: number
 ): Promise<Hex> {
   return sendAndWait(account, veilMarketAddress, VEIL_ABI, "resolveManual", [
     BigInt(marketId),
-    yesWon,
+    winningOutcome,
   ]);
 }
 
@@ -436,14 +404,12 @@ export async function txFinalizeSettlement(
   account: Address,
   veilMarketAddress: Address,
   marketId: number,
-  clearYesPool: bigint,
-  clearNoPool: bigint,
+  clearPools: bigint[],
   decryptionProof: Hex
 ): Promise<Hex> {
   return sendAndWait(account, veilMarketAddress, VEIL_ABI, "finalizeSettlement", [
     BigInt(marketId),
-    clearYesPool,
-    clearNoPool,
+    clearPools,
     decryptionProof,
   ]);
 }
@@ -453,9 +419,7 @@ export async function txCancelMarket(
   veilMarketAddress: Address,
   marketId: number
 ): Promise<Hex> {
-  return sendAndWait(account, veilMarketAddress, VEIL_ABI, "cancelMarket", [
-    BigInt(marketId),
-  ]);
+  return sendAndWait(account, veilMarketAddress, VEIL_ABI, "cancelMarket", [BigInt(marketId)]);
 }
 
 export async function txClaim(

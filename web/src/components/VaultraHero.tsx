@@ -269,7 +269,7 @@ export function VaultraHero({ isLive, marketCount, bnbUsdPrice, onNavigate }: Pr
       route: { page: "privacy" },
       title: "Privacy Proof",
       desc: "Verify Chain 97 contracts, BscScan transparency table, threat model, and activity logs.",
-      stat: "1.34M HCU / trade",
+      stat: "2 to 8 outcomes",
       icon: <ShieldCheck size={22} weight="duotone" color="#FFFFFF" />,
     },
   ];

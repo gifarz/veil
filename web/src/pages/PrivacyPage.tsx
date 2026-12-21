@@ -87,9 +87,9 @@ export function PrivacyPage({ activeVeilAddress, logs, onOverrideAddress }: Prop
               <td className="t-sm muted">Standard EVM sender metadata (pair with Nym mixnet for IP privacy)</td>
             </tr>
             <tr>
-              <td className="t-sm">Bet direction (YES or NO)</td>
+              <td className="t-sm">Chosen outcome (2 to 8 options)</td>
               <td><span className="badge badge-yes"><Lock size={11} weight="fill" /> Sealed forever</span></td>
-              <td className="t-sm muted">Single entrypoint + symmetric <code className="mono">SSTORE</code> writes on all 4 slots</td>
+              <td className="t-sm muted">Encrypted <code className="mono">euint8</code> index + symmetric <code className="mono">FHE.select</code> loop over all N slots</td>
             </tr>
             <tr>
               <td className="t-sm">Individual stake size (cUSDC)</td>
@@ -120,16 +120,16 @@ export function PrivacyPage({ activeVeilAddress, logs, onOverrideAddress }: Prop
               <div>Credits strictly the returned ERC 7984 ciphertext, never raw input handles.</div>
             </div>
             <div className="inner-panel">
-              <strong style={{ color: "#ffffff" }}>2. Zero selector side channel</strong>
-              <div>No separate betYes or betNo selectors exist in VeilMarket.sol.</div>
+              <strong style={{ color: "#ffffff" }}>2. Zero selector &amp; index leak</strong>
+              <div>Single entrypoint with symmetric loop across all N outcomes; out of range index silently transfers 0.</div>
             </div>
             <div className="inner-panel">
               <strong style={{ color: "#ffffff" }}>3. Overflow safe euint128 payouts</strong>
               <div>Widens stakes before division; zero winner and 7 day timeout refunds built in.</div>
             </div>
             <div className="inner-panel">
-              <strong style={{ color: "#ffffff" }}>4. Measured HCU efficiency</strong>
-              <div className="mono t-xs">placeBet: 1,344,096 HCU • claim: 3,497,128 HCU</div>
+              <strong style={{ color: "#ffffff" }}>4. Measured HCU efficiency (FHEVM mock)</strong>
+              <div className="mono t-xs">2-opt: 1.34M • 4-opt: 2.43M • 8-opt: 4.17M • claim: 3.50M</div>
             </div>
           </div>
         </div>
@@ -165,7 +165,7 @@ export function PrivacyPage({ activeVeilAddress, logs, onOverrideAddress }: Prop
             <table className="data-table" style={{ minWidth: 300 }}>
               <tbody>
                 <tr>
-                  <td className="t-xs muted">VeilMarket</td>
+                  <td className="t-xs muted">VeilMarketV2 (active)</td>
                   <td className="t-xs mono">
                     {displayedVeil ? (
                       <a href={bscScanAddress(displayedVeil)} target="_blank" rel="noreferrer">

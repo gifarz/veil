@@ -1,12 +1,6 @@
 import { ONE_USDC, ADDRESSES } from "../config/contracts";
 import type { MarketData, PositionHandles, DecryptedPosition } from "../types";
 
-/**
- * Deterministic in-browser FHE simulator mirroring VeilMarket.sol line-for-line.
- * Active automatically when VITE_VEIL_MARKET_ADDRESS is not yet deployed on BSC Testnet,
- * or toggled explicitly so reviewers can test every encrypted lifecycle step immediately.
- */
-
 function fakeHandle(tag: string, seed: number): string {
   let hash = 2166136261;
   const s = `${tag}:${seed}:${Date.now()}:${Math.random()}`;
@@ -15,39 +9,32 @@ function fakeHandle(tag: string, seed: number): string {
     hash = Math.imul(hash, 16777619);
   }
   const body = (hash >>> 0).toString(16).padStart(8, "0").repeat(6);
-  // Mirror real BSC Testnet Zama handle suffix: chainId=0x61 (97), euint64=0x05, ver=0x00
   return `0x${body}000000000000610500`;
 }
 
 export interface SimPositionInternal {
   hasPosition: boolean;
   claimed: boolean;
-  yesStake: bigint;
-  noStake: bigint;
+  stakes: bigint[];
+  stakeHandles: string[];
   payout: bigint;
-  yesStakeHandle: string;
-  noStakeHandle: string;
   payoutHandle: string;
 }
 
 export interface SimMarketInternal extends MarketData {
-  liveYesPool: bigint;
-  liveNoPool: bigint;
-  frozenSnapshotYes: bigint;
-  frozenSnapshotNo: bigint;
-  frozenSettlementYes: bigint;
-  frozenSettlementNo: bigint;
+  livePools: bigint[];
+  frozenSnapshotPools: bigint[];
+  frozenSettlementPools: bigint[];
   positions: Record<string, SimPositionInternal>;
 }
 
 export interface SimState {
   userAddress: string;
   usdcBalance: bigint;
-  usdcAllowance: bigint;
   cusdcBalance: bigint;
   cusdcHandle: string;
   operatorApproved: boolean;
-  bnbUsdPrice: bigint; // 8 decimals
+  bnbUsdPrice: bigint;
   markets: SimMarketInternal[];
 }
 
@@ -57,117 +44,97 @@ export function createInitialSimState(): SimState {
   return {
     userAddress: simUser,
     usdcBalance: 5_000n * ONE_USDC,
-    usdcAllowance: 0n,
     cusdcBalance: 2_500n * ONE_USDC,
     cusdcHandle: fakeHandle("cusdc", 1),
     operatorApproved: true,
-    bnbUsdPrice: 439_79000000n, // matches live BSC Testnet Chainlink read ($439.79)
+    bnbUsdPrice: 439_79000000n,
     markets: [
       {
         id: 0,
-        question: "Will BNB/USD close at or above $500.00 (Chainlink Feed)?",
+        question: "Where will BNB/USD close at settlement?",
+        outcomes: ["Under $400", "$400 to $450", "$450 to $500", "$500 or above"],
         creator: "0xD3p10y3r00000000000000000000000000000001",
         resolver: "0xD3p10y3r00000000000000000000000000000001",
-        bettingDeadline: now + 7 * 86400,
-        resolutionTime: now + 7 * 86400 + 3600,
+        bettingDeadline: now + 33 * 86400,
+        resolutionTime: now + 33 * 86400,
         tailBuffer: 600,
-        resolutionType: "ChainlinkAboveOrEqual",
+        resolutionType: "ChainlinkBrackets",
         priceFeed: ADDRESSES.CHAINLINK_BNB_USD,
-        targetPrice: 500_00000000n,
+        upperBounds: [400_00000000n, 450_00000000n, 500_00000000n],
         resolvedPrice: 0n,
         status: "Open",
-        outcome: "Unresolved",
+        winningOutcome: 0,
+        hasOutcome: false,
         totalBetCount: 5,
         minBatchSize: 3,
         betsSinceSnapshot: 2,
         lastSnapshotBetCount: 3,
         snapshotPending: false,
-        publicSnapshotYes: 620n * ONE_USDC,
-        publicSnapshotNo: 380n * ONE_USDC,
+        publicSnapshotPools: [180n * ONE_USDC, 420n * ONE_USDC, 260n * ONE_USDC, 140n * ONE_USDC],
         lastSnapshotAt: now - 1800,
-        settledYesPool: 0n,
-        settledNoPool: 0n,
-        liveYesPool: 820n * ONE_USDC,
-        liveNoPool: 580n * ONE_USDC,
-        frozenSnapshotYes: 620n * ONE_USDC,
-        frozenSnapshotNo: 380n * ONE_USDC,
-        frozenSettlementYes: 0n,
-        frozenSettlementNo: 0n,
-        positions: {
-          "0xB0b0000000000000000000000000000000000002": {
-            hasPosition: true,
-            claimed: false,
-            yesStake: 0n,
-            noStake: 580n * ONE_USDC,
-            payout: 0n,
-            yesStakeHandle: fakeHandle("pos-y", 2),
-            noStakeHandle: fakeHandle("pos-n", 2),
-            payoutHandle: "0x" + "0".repeat(64),
-          },
-          "0xCa20100000000000000000000000000000000003": {
-            hasPosition: true,
-            claimed: false,
-            yesStake: 820n * ONE_USDC,
-            noStake: 0n,
-            payout: 0n,
-            yesStakeHandle: fakeHandle("pos-y", 3),
-            noStakeHandle: fakeHandle("pos-n", 3),
-            payoutHandle: "0x" + "0".repeat(64),
-          },
-        },
+        settledPools: [0n, 0n, 0n, 0n],
+        livePools: [220n * ONE_USDC, 540n * ONE_USDC, 300n * ONE_USDC, 180n * ONE_USDC],
+        frozenSnapshotPools: [180n * ONE_USDC, 420n * ONE_USDC, 260n * ONE_USDC, 140n * ONE_USDC],
+        frozenSettlementPools: [0n, 0n, 0n, 0n],
+        positions: {},
       },
       {
         id: 1,
-        question: "Will BNB Chain weekly DEX volume exceed $10B next epoch?",
+        question: "Will BNB/USD trade at or above $450.00 at settlement?",
+        outcomes: ["NO", "YES"],
         creator: "0xD3p10y3r00000000000000000000000000000001",
-        resolver: simUser,
-        bettingDeadline: now + 5 * 86400,
-        resolutionTime: now + 5 * 86400 + 3600,
+        resolver: "0xD3p10y3r00000000000000000000000000000001",
+        bettingDeadline: now + 33 * 86400,
+        resolutionTime: now + 33 * 86400,
         tailBuffer: 600,
-        resolutionType: "ManualArbiter",
-        priceFeed: "0x0000000000000000000000000000000000000000",
-        targetPrice: 0n,
+        resolutionType: "ChainlinkBrackets",
+        priceFeed: ADDRESSES.CHAINLINK_BNB_USD,
+        upperBounds: [450_00000000n],
         resolvedPrice: 0n,
         status: "Open",
-        outcome: "Unresolved",
+        winningOutcome: 0,
+        hasOutcome: false,
         totalBetCount: 3,
         minBatchSize: 3,
         betsSinceSnapshot: 3,
         lastSnapshotBetCount: 0,
         snapshotPending: false,
-        publicSnapshotYes: 0n,
-        publicSnapshotNo: 0n,
+        publicSnapshotPools: [0n, 0n],
         lastSnapshotAt: 0,
-        settledYesPool: 0n,
-        settledNoPool: 0n,
-        liveYesPool: 450n * ONE_USDC,
-        liveNoPool: 300n * ONE_USDC,
-        frozenSnapshotYes: 0n,
-        frozenSnapshotNo: 0n,
-        frozenSettlementYes: 0n,
-        frozenSettlementNo: 0n,
-        positions: {
-          "0xB0b0000000000000000000000000000000000002": {
-            hasPosition: true,
-            claimed: false,
-            yesStake: 450n * ONE_USDC,
-            noStake: 0n,
-            payout: 0n,
-            yesStakeHandle: fakeHandle("m1-y", 2),
-            noStakeHandle: fakeHandle("m1-n", 2),
-            payoutHandle: "0x" + "0".repeat(64),
-          },
-          "0xCa20100000000000000000000000000000000003": {
-            hasPosition: true,
-            claimed: false,
-            yesStake: 0n,
-            noStake: 300n * ONE_USDC,
-            payout: 0n,
-            yesStakeHandle: fakeHandle("m1-y", 3),
-            noStakeHandle: fakeHandle("m1-n", 3),
-            payoutHandle: "0x" + "0".repeat(64),
-          },
-        },
+        settledPools: [0n, 0n],
+        livePools: [300n * ONE_USDC, 450n * ONE_USDC],
+        frozenSnapshotPools: [0n, 0n],
+        frozenSettlementPools: [0n, 0n],
+        positions: {},
+      },
+      {
+        id: 2,
+        question: "Which track leads BNB Privacy Hackathon submissions?",
+        outcomes: ["Zama FHE", "Nym Mixnet", "AnomaPay", "Hinkal"],
+        creator: "0xD3p10y3r00000000000000000000000000000001",
+        resolver: simUser,
+        bettingDeadline: now + 33 * 86400,
+        resolutionTime: now + 33 * 86400,
+        tailBuffer: 600,
+        resolutionType: "ManualArbiter",
+        priceFeed: "0x0000000000000000000000000000000000000000",
+        upperBounds: [],
+        resolvedPrice: 0n,
+        status: "Open",
+        winningOutcome: 0,
+        hasOutcome: false,
+        totalBetCount: 4,
+        minBatchSize: 3,
+        betsSinceSnapshot: 1,
+        lastSnapshotBetCount: 3,
+        snapshotPending: false,
+        publicSnapshotPools: [520n * ONE_USDC, 260n * ONE_USDC, 140n * ONE_USDC, 80n * ONE_USDC],
+        lastSnapshotAt: now - 900,
+        settledPools: [0n, 0n, 0n, 0n],
+        livePools: [620n * ONE_USDC, 260n * ONE_USDC, 140n * ONE_USDC, 80n * ONE_USDC],
+        frozenSnapshotPools: [520n * ONE_USDC, 260n * ONE_USDC, 140n * ONE_USDC, 80n * ONE_USDC],
+        frozenSettlementPools: [0n, 0n, 0n, 0n],
+        positions: {},
       },
     ],
   };
@@ -194,32 +161,36 @@ export function simSetOperator(state: SimState, approved: boolean): SimState {
 export function simPlaceBet(
   state: SimState,
   marketId: number,
-  isYes: boolean,
+  outcomeIndex: number,
   requestedAmount: bigint
 ): { next: SimState; transferred: bigint } {
-  if (!state.operatorApproved) throw new Error("Approve VeilMarket operator first");
-  // ERC-7984 silent zero-transfer defense simulation!
-  const transferred = requestedAmount <= state.cusdcBalance ? requestedAmount : 0n;
+  if (!state.operatorApproved) throw new Error("Approve VeilMarketV2 operator first");
+  const target = state.markets.find((x) => x.id === marketId);
+  if (!target) throw new Error("Market not found");
+  const validIdx = outcomeIndex >= 0 && outcomeIndex < target.outcomes.length;
+  const safeReq = validIdx ? requestedAmount : 0n;
+  const transferred = safeReq <= state.cusdcBalance ? safeReq : 0n;
 
   const markets = state.markets.map((m) => {
     if (m.id !== marketId) return m;
     if (m.status !== "Open") throw new Error("Market is not open");
-    const yesDelta = isYes ? transferred : 0n;
-    const noDelta = isYes ? 0n : transferred;
+    const n = m.outcomes.length;
     const prev = m.positions[state.userAddress] || {
       hasPosition: false,
       claimed: false,
-      yesStake: 0n,
-      noStake: 0n,
+      stakes: Array(n).fill(0n),
+      stakeHandles: Array(n).fill("0x" + "0".repeat(64)),
       payout: 0n,
-      yesStakeHandle: "0x" + "0".repeat(64),
-      noStakeHandle: "0x" + "0".repeat(64),
       payoutHandle: "0x" + "0".repeat(64),
     };
+    const nextPools = m.livePools.map((p, i) => (i === outcomeIndex ? p + transferred : p));
+    const nextStakes = prev.stakes.map((s, i) => (i === outcomeIndex ? s + transferred : s));
+    const nextHandles = prev.stakeHandles.map((_, i) =>
+      fakeHandle(`m${marketId}-o${i}`, m.totalBetCount + 1)
+    );
     return {
       ...m,
-      liveYesPool: m.liveYesPool + yesDelta,
-      liveNoPool: m.liveNoPool + noDelta,
+      livePools: nextPools,
       totalBetCount: m.totalBetCount + 1,
       betsSinceSnapshot: m.betsSinceSnapshot + 1,
       positions: {
@@ -227,10 +198,8 @@ export function simPlaceBet(
         [state.userAddress]: {
           ...prev,
           hasPosition: true,
-          yesStake: prev.yesStake + yesDelta,
-          noStake: prev.noStake + noDelta,
-          yesStakeHandle: fakeHandle(`m${marketId}-y`, m.totalBetCount + 1),
-          noStakeHandle: fakeHandle(`m${marketId}-n`, m.totalBetCount + 1),
+          stakes: nextStakes,
+          stakeHandles: nextHandles,
         },
       },
     };
@@ -253,17 +222,17 @@ export function simRequestSnapshot(state: SimState, marketId: number): SimState 
     markets: state.markets.map((m) => {
       if (m.id !== marketId) return m;
       if (m.betsSinceSnapshot < m.minBatchSize) {
-        throw new Error(`Need ${m.minBatchSize - m.betsSinceSnapshot} more bet(s) for K-anonymity batch`);
+        throw new Error(`Need ${m.minBatchSize - m.betsSinceSnapshot} more trade(s) for batch`);
       }
       return {
         ...m,
         snapshotPending: true,
-        frozenSnapshotYes: m.liveYesPool,
-        frozenSnapshotNo: m.liveNoPool,
+        frozenSnapshotPools: [...m.livePools],
         lastSnapshotBetCount: m.totalBetCount,
         betsSinceSnapshot: 0,
-        pendingSnapshotYesHandle: fakeHandle(`snap-y-${marketId}`, m.totalBetCount),
-        pendingSnapshotNoHandle: fakeHandle(`snap-n-${marketId}`, m.totalBetCount),
+        pendingSnapshotHandles: m.livePools.map((_, i) =>
+          fakeHandle(`snap-${marketId}-${i}`, m.totalBetCount)
+        ),
       };
     }),
   };
@@ -277,30 +246,44 @@ export function simFinalizeSnapshot(state: SimState, marketId: number): SimState
       return {
         ...m,
         snapshotPending: false,
-        publicSnapshotYes: m.frozenSnapshotYes,
-        publicSnapshotNo: m.frozenSnapshotNo,
+        publicSnapshotPools: [...m.frozenSnapshotPools],
         lastSnapshotAt: Math.floor(Date.now() / 1000),
       };
     }),
   };
 }
 
-export function simResolve(state: SimState, marketId: number, yesWon?: boolean): SimState {
+export function simResolve(
+  state: SimState,
+  marketId: number,
+  winningOutcome?: number
+): SimState {
   return {
     ...state,
     markets: state.markets.map((m) => {
       if (m.id !== marketId) return m;
-      const isOracle = m.resolutionType === "ChainlinkAboveOrEqual";
-      const outcomeBool = isOracle ? state.bnbUsdPrice >= m.targetPrice : Boolean(yesWon);
+      let winner = winningOutcome ?? 0;
+      let resolvedPrice = 0n;
+      if (m.resolutionType === "ChainlinkBrackets") {
+        resolvedPrice = state.bnbUsdPrice;
+        winner = m.upperBounds.length;
+        for (let i = 0; i < m.upperBounds.length; i++) {
+          if (state.bnbUsdPrice < m.upperBounds[i]) {
+            winner = i;
+            break;
+          }
+        }
+      }
       return {
         ...m,
         status: "Resolving",
-        outcome: outcomeBool ? "Yes" : "No",
-        resolvedPrice: isOracle ? state.bnbUsdPrice : 0n,
-        frozenSettlementYes: m.liveYesPool,
-        frozenSettlementNo: m.liveNoPool,
-        pendingSettlementYesHandle: fakeHandle(`set-y-${marketId}`, m.totalBetCount),
-        pendingSettlementNoHandle: fakeHandle(`set-n-${marketId}`, m.totalBetCount),
+        winningOutcome: winner,
+        hasOutcome: true,
+        resolvedPrice,
+        frozenSettlementPools: [...m.livePools],
+        pendingSettlementHandles: m.livePools.map((_, i) =>
+          fakeHandle(`settle-${marketId}-${i}`, m.totalBetCount)
+        ),
       };
     }),
   };
@@ -309,15 +292,11 @@ export function simResolve(state: SimState, marketId: number, yesWon?: boolean):
 export function simFinalizeSettlement(state: SimState, marketId: number): SimState {
   return {
     ...state,
-    markets: state.markets.map((m) => {
-      if (m.id !== marketId) return m;
-      return {
-        ...m,
-        status: "Settled",
-        settledYesPool: m.frozenSettlementYes,
-        settledNoPool: m.frozenSettlementNo,
-      };
-    }),
+    markets: state.markets.map((m) =>
+      m.id === marketId
+        ? { ...m, status: "Settled", settledPools: [...m.frozenSettlementPools] }
+        : m
+    ),
   };
 }
 
@@ -340,15 +319,15 @@ export function simClaim(state: SimState, marketId: number): { next: SimState; p
 
     let payout = 0n;
     if (m.status === "Cancelled") {
-      payout = pos.yesStake + pos.noStake;
+      payout = pos.stakes.reduce((a, b) => a + b, 0n);
     } else {
-      const total = m.settledYesPool + m.settledNoPool;
-      const winningPool = m.outcome === "Yes" ? m.settledYesPool : m.settledNoPool;
-      if (winningPool === 0n) {
-        payout = pos.yesStake + pos.noStake;
+      const total = m.settledPools.reduce((a, b) => a + b, 0n);
+      const winPool = m.settledPools[m.winningOutcome] ?? 0n;
+      if (winPool === 0n) {
+        payout = pos.stakes.reduce((a, b) => a + b, 0n);
       } else {
-        const userWin = m.outcome === "Yes" ? pos.yesStake : pos.noStake;
-        payout = (userWin * total) / winningPool;
+        const userWin = pos.stakes[m.winningOutcome] ?? 0n;
+        payout = (userWin * total) / winPool;
       }
     }
     payoutOut = payout;
@@ -382,19 +361,20 @@ export function simCreateMarket(
   state: SimState,
   params: {
     question: string;
-    resolutionType: "ManualArbiter" | "ChainlinkAboveOrEqual";
-    targetPriceUsd?: string;
+    outcomes: string[];
+    resolutionType: "ManualArbiter" | "ChainlinkBrackets";
+    upperBoundsUsd?: string[];
     minBatchSize: number;
-    durationSeconds?: number;
+    durationSeconds: number;
   }
 ): SimState {
   const now = Math.floor(Date.now() / 1000);
-  const duration = Math.max(300, params.durationSeconds ?? 7 * 86400);
   const id = state.markets.length;
-  const targetPrice =
-    params.resolutionType === "ChainlinkAboveOrEqual"
-      ? BigInt(Math.round(Number(params.targetPriceUsd || "450") * 1e8))
-      : 0n;
+  const n = params.outcomes.length;
+  const upperBounds =
+    params.resolutionType === "ChainlinkBrackets"
+      ? (params.upperBoundsUsd || []).map((v) => BigInt(Math.round(Number(v) * 1e8)))
+      : [];
 
   return {
     ...state,
@@ -403,36 +383,33 @@ export function simCreateMarket(
       {
         id,
         question: params.question,
+        outcomes: params.outcomes,
         creator: state.userAddress,
         resolver: state.userAddress,
-        bettingDeadline: now + duration,
-        resolutionTime: now + duration,
-        tailBuffer: duration <= 1800 ? 0 : 600,
+        bettingDeadline: now + params.durationSeconds,
+        resolutionTime: now + params.durationSeconds,
+        tailBuffer: params.durationSeconds <= 1800 ? 0 : 600,
         resolutionType: params.resolutionType,
         priceFeed:
-          params.resolutionType === "ChainlinkAboveOrEqual"
+          params.resolutionType === "ChainlinkBrackets"
             ? ADDRESSES.CHAINLINK_BNB_USD
             : "0x0000000000000000000000000000000000000000",
-        targetPrice,
+        upperBounds,
         resolvedPrice: 0n,
         status: "Open",
-        outcome: "Unresolved",
+        winningOutcome: 0,
+        hasOutcome: false,
         totalBetCount: 0,
         minBatchSize: Math.max(3, params.minBatchSize),
         betsSinceSnapshot: 0,
         lastSnapshotBetCount: 0,
         snapshotPending: false,
-        publicSnapshotYes: 0n,
-        publicSnapshotNo: 0n,
+        publicSnapshotPools: Array(n).fill(0n),
         lastSnapshotAt: 0,
-        settledYesPool: 0n,
-        settledNoPool: 0n,
-        liveYesPool: 0n,
-        liveNoPool: 0n,
-        frozenSnapshotYes: 0n,
-        frozenSnapshotNo: 0n,
-        frozenSettlementYes: 0n,
-        frozenSettlementNo: 0n,
+        settledPools: Array(n).fill(0n),
+        livePools: Array(n).fill(0n),
+        frozenSnapshotPools: Array(n).fill(0n),
+        frozenSettlementPools: Array(n).fill(0n),
         positions: {},
       },
     ],
@@ -446,16 +423,14 @@ export function getSimPositionHandles(state: SimState, marketId: number): Positi
     return {
       hasPosition: false,
       claimed: false,
-      yesStakeHandle: "0x" + "0".repeat(64),
-      noStakeHandle: "0x" + "0".repeat(64),
+      stakeHandles: [],
       payoutHandle: "0x" + "0".repeat(64),
     };
   }
   return {
     hasPosition: pos.hasPosition,
     claimed: pos.claimed,
-    yesStakeHandle: pos.yesStakeHandle,
-    noStakeHandle: pos.noStakeHandle,
+    stakeHandles: pos.stakeHandles,
     payoutHandle: pos.payoutHandle,
   };
 }
@@ -464,8 +439,7 @@ export function getSimDecryptedPosition(state: SimState, marketId: number): Decr
   const m = state.markets.find((x) => x.id === marketId);
   const pos = m?.positions[state.userAddress];
   return {
-    yesStake: pos?.yesStake ?? 0n,
-    noStake: pos?.noStake ?? 0n,
+    stakes: pos?.stakes ?? [],
     payout: pos?.payout ?? 0n,
   };
 }

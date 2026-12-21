@@ -30,7 +30,7 @@ import {
 } from "./lib/simulator";
 import {
   encryptBetInputs,
-  publicDecryptHandles,
+  publicDecryptHandleArray,
   readAllMarkets,
   readLiveBnbUsdPrice,
   readPositionHandles,
@@ -88,14 +88,13 @@ async function wait(ms: number) {
 
 async function decryptPublicWithRetry(
   account: Address,
-  yesHandle: Hex,
-  noHandle: Hex,
+  handles: Hex[],
   attempts = 5
 ) {
   let lastErr: unknown;
   for (let i = 0; i < attempts; i++) {
     try {
-      return await publicDecryptHandles(account, yesHandle, noHandle);
+      return await publicDecryptHandleArray(account, handles);
     } catch (err) {
       lastErr = err;
       await wait(2500);
@@ -322,16 +321,16 @@ export default function App() {
     });
   };
 
-  const onPlaceBet = async (marketId: number, isYes: boolean, amount: bigint) => {
+  const onPlaceBet = async (marketId: number, outcomeIndex: number, amount: bigint) => {
     await runAction("Encrypted trade", async () => {
       if (isSim) {
-        setFheProgress({ step: 1, label: "Encrypting direction and stake size" });
+        setFheProgress({ step: 1, label: "Encrypting outcome index and stake" });
         await wait(240);
         setFheProgress({ step: 2, label: "Generating zero knowledge input proof" });
         await wait(260);
-        setFheProgress({ step: 3, label: "Submitting symmetric update" });
+        setFheProgress({ step: 3, label: "Updating all outcome slots symmetrically" });
         await wait(240);
-        const { next, transferred } = simPlaceBet(sim, marketId, isYes, amount);
+        const { next, transferred } = simPlaceBet(sim, marketId, outcomeIndex, amount);
         setSim(next);
         setSimDecryptedByMarket((prev) => {
           const copy = { ...prev };
@@ -342,14 +341,14 @@ export default function App() {
         if (transferred === 0n) {
           addLog(
             "Silent zero transfer defense",
-            `Requested ${formatUsdc(amount)} exceeded balance. Credited 0 cUSDC.`,
+            `Requested ${formatUsdc(amount)} exceeded balance or invalid index. Credited 0 cUSDC.`,
             "encrypt"
           );
-          notify("ok", "Insufficient balance triggered silent zero credit.");
+          notify("ok", "Guard triggered silent zero credit.");
         } else {
           addLog(
             "Trade sealed (demo)",
-            `Market #${marketId} updated symmetrically with zero leak`,
+            `Market #${marketId} updated symmetrically across all outcomes`,
             "encrypt"
           );
           notify("ok", `Encrypted trade sealed in market #${marketId}`);
@@ -362,16 +361,16 @@ export default function App() {
       const account = wallet.address as Address;
 
       if (!liveOperator) {
-        setFheProgress({ step: 1, label: "Approving VeilMarket operator access" });
+        setFheProgress({ step: 1, label: "Approving VeilMarketV2 operator access" });
         await txSetOperator(account, activeVeilAddr);
         setLiveOperator(true);
       }
 
-      setFheProgress({ step: 2, label: "Encrypting inputs and generating ZK proof" });
-      const { encIsYes, encAmount, inputProof } = await encryptBetInputs(
+      setFheProgress({ step: 2, label: "Encrypting euint8 choice and ZK proof" });
+      const { encOutcomeIndex, encAmount, inputProof } = await encryptBetInputs(
         activeVeilAddr,
         account,
-        isYes,
+        outcomeIndex,
         amount
       );
 
@@ -380,7 +379,7 @@ export default function App() {
         account,
         activeVeilAddr,
         marketId,
-        encIsYes,
+        encOutcomeIndex,
         encAmount,
         inputProof
       );
@@ -418,25 +417,23 @@ export default function App() {
         setLiveMarkets(refreshed);
         market = refreshed.find((x) => x.id === marketId);
       }
-      if (!market?.pendingSnapshotYesHandle || !market?.pendingSnapshotNoHandle) {
+      if (!market?.pendingSnapshotHandles?.length) {
         throw new Error("Snapshot handles unavailable. Refresh and try again.");
       }
       const dec = await decryptPublicWithRetry(
         account,
-        market.pendingSnapshotYesHandle as Hex,
-        market.pendingSnapshotNoHandle as Hex
+        market.pendingSnapshotHandles as Hex[]
       );
       const hash = await txFinalizeOddsSnapshot(
         account,
         activeVeilAddr,
         marketId,
-        dec.clearYes,
-        dec.clearNo,
+        dec.clearValues,
         dec.decryptionProof
       );
       addLog(
         "Batch odds verified",
-        `YES ${formatUsdc(dec.clearYes)} / NO ${formatUsdc(dec.clearNo)}`,
+        `Market #${marketId} (${dec.clearValues.length} pools updated)`,
         "decrypt",
         hash
       );
@@ -445,13 +442,13 @@ export default function App() {
     });
   };
 
-  const onResolveAndSettle = async (marketId: number, yesWon?: boolean) => {
+  const onResolveAndSettle = async (marketId: number, winningOutcome?: number) => {
     await runAction("Resolve and settle", async () => {
       if (isSim) {
         const cur = sim.markets.find((x) => x.id === marketId);
         let state = sim;
         if (cur?.status === "Open") {
-          state = simResolve(state, marketId, yesWon);
+          state = simResolve(state, marketId, winningOutcome);
         }
         state = simFinalizeSettlement(state, marketId);
         setSim(state);
@@ -464,34 +461,32 @@ export default function App() {
       const account = wallet.address as Address;
       let market = liveMarkets.find((x) => x.id === marketId);
       if (market?.status === "Open") {
-        if (market.resolutionType === "ChainlinkAboveOrEqual") {
+        if (market.resolutionType === "ChainlinkBrackets") {
           await txResolveWithOracle(account, activeVeilAddr, marketId);
         } else {
-          await txResolveManual(account, activeVeilAddr, marketId, Boolean(yesWon));
+          await txResolveManual(account, activeVeilAddr, marketId, winningOutcome ?? 0);
         }
         const refreshed = await readAllMarkets(activeVeilAddr);
         setLiveMarkets(refreshed);
         market = refreshed.find((x) => x.id === marketId);
       }
-      if (!market?.pendingSettlementYesHandle || !market?.pendingSettlementNoHandle) {
+      if (!market?.pendingSettlementHandles?.length) {
         throw new Error("Settlement handles unavailable. Refresh and retry.");
       }
       const dec = await decryptPublicWithRetry(
         account,
-        market.pendingSettlementYesHandle as Hex,
-        market.pendingSettlementNoHandle as Hex
+        market.pendingSettlementHandles as Hex[]
       );
       const hash = await txFinalizeSettlement(
         account,
         activeVeilAddr,
         marketId,
-        dec.clearYes,
-        dec.clearNo,
+        dec.clearValues,
         dec.decryptionProof
       );
       addLog(
         "Settlement verified",
-        `YES ${formatUsdc(dec.clearYes)} / NO ${formatUsdc(dec.clearNo)}`,
+        `Market #${marketId} (${dec.clearValues.length} pools finalized)`,
         "decrypt",
         hash
       );
@@ -518,8 +513,9 @@ export default function App() {
 
   const onCreateMarket = async (params: {
     question: string;
-    resolutionType: "ManualArbiter" | "ChainlinkAboveOrEqual";
-    targetPriceUsd?: string;
+    outcomes: string[];
+    resolutionType: "ManualArbiter" | "ChainlinkBrackets";
+    upperBoundsUsd?: string[];
     minBatchSize: number;
     durationSeconds: number;
   }) => {
@@ -548,7 +544,7 @@ export default function App() {
         setSimDecryptedByMarket((prev) => ({ ...prev, [marketId]: d }));
         addLog(
           "Position revealed (demo)",
-          `Market #${marketId} YES ${formatUsdc(d.yesStake)} / NO ${formatUsdc(d.noStake)}`,
+          `Market #${marketId} decrypted locally`,
           "decrypt"
         );
         return;
@@ -557,20 +553,22 @@ export default function App() {
       const h = liveHandles[marketId];
       if (!h) throw new Error("No position found for this market.");
       const account = wallet.address as Address;
-      const res = await userDecryptHandles(account, [
-        { handle: h.yesStakeHandle as Hex, contractAddress: activeVeilAddr },
-        { handle: h.noStakeHandle as Hex, contractAddress: activeVeilAddr },
+      const items = [
+        ...h.stakeHandles.map((handle) => ({
+          handle: handle as Hex,
+          contractAddress: activeVeilAddr,
+        })),
         { handle: h.payoutHandle as Hex, contractAddress: activeVeilAddr },
-      ]);
+      ];
+      const res = await userDecryptHandles(account, items);
       const d: DecryptedPosition = {
-        yesStake: res[h.yesStakeHandle as Hex] ?? 0n,
-        noStake: res[h.noStakeHandle as Hex] ?? 0n,
+        stakes: h.stakeHandles.map((handle) => res[handle as Hex] ?? 0n),
         payout: res[h.payoutHandle as Hex] ?? 0n,
       };
       setLiveDecrypted((prev) => ({ ...prev, [marketId]: d }));
       addLog(
         "Position revealed (EIP 712)",
-        `Market #${marketId} YES ${formatUsdc(d.yesStake)} / NO ${formatUsdc(d.noStake)}`,
+        `Market #${marketId} (${d.stakes.length} outcome slots decrypted)`,
         "decrypt"
       );
     });

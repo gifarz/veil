@@ -39,7 +39,7 @@ export function MarketsPage({
   onOpenMarket,
   onCreateMarket,
 }: Props) {
-  const [filter, setFilter] = useState<"all" | "open" | "settled">("all");
+  const [filter, setFilter] = useState<"all" | "open" | "multi" | "settled">("all");
   const [query, setQuery] = useState("");
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
 
@@ -50,25 +50,29 @@ export function MarketsPage({
 
   const filtered = markets.filter((m) => {
     if (filter === "open" && m.status !== "Open" && m.status !== "Resolving") return false;
+    if (filter === "multi" && m.outcomes.length < 3) return false;
     if (filter === "settled" && m.status !== "Settled" && m.status !== "Cancelled") return false;
-    if (query.trim() && !m.question.toLowerCase().includes(query.trim().toLowerCase())) {
-      return false;
+    if (query.trim()) {
+      const q = query.trim().toLowerCase();
+      const matchQ = m.question.toLowerCase().includes(q);
+      const matchOpt = m.outcomes.some((o) => o.toLowerCase().includes(q));
+      if (!matchQ && !matchOpt) return false;
     }
     return true;
   });
 
   const openCount = markets.filter((m) => m.status === "Open").length;
+  const multiCount = markets.filter((m) => m.outcomes.length >= 3).length;
   const totalBets = markets.reduce((acc, m) => acc + m.totalBetCount, 0);
 
   return (
     <div className="page-shell stack-lg page-enter">
-      {/* Header */}
       <div className="row-between">
         <div className="page-header">
           <div className="row">
             <span className="badge badge-orchid">
               <Lightning size={12} weight="fill" />
-              {isSim ? "Interactive demo" : "Live BSC Testnet 97"}
+              {isSim ? "Interactive demo" : "VeilMarketV2 Live • Chain 97"}
             </span>
             <span className="badge badge-blue mono">
               BNB/USD ${(Number(bnbUsdPrice) / 1e8).toFixed(2)}
@@ -77,46 +81,42 @@ export function MarketsPage({
           <div className="page-header-copy">
             <h1 className="h-page vaultra-gradient-text">Encrypted Markets</h1>
             <p className="t-body">
-              Select any market to place a zero leak trade, reveal K anonymous batch odds, or
-              verify settlement.
+              Binary and multi outcome (up to 8 choices) prediction markets with K anonymous batch
+              odds and zero leak symmetric FHE execution.
             </p>
           </div>
         </div>
 
-        <button
-          type="button"
-          className="btn btn-pill btn-white"
-          onClick={onCreateMarket}
-        >
+        <button type="button" className="btn btn-pill btn-white" onClick={onCreateMarket}>
           <Plus size={15} weight="bold" />
           New market
         </button>
       </div>
 
-      {/* Summary KPI strip */}
-      <div className="grid-3">
+      {/* KPI Strip */}
+      <div className="grid-4">
         <div className="glass-card stack-xs">
           <span className="t-xs muted">Total markets</span>
           <span className="h-section mono">{markets.length}</span>
         </div>
         <div className="glass-card stack-xs">
-          <span className="t-xs muted">Open for betting</span>
-          <span className="h-section mono" style={{ color: "#ffffff" }}>
-            {openCount}
-          </span>
+          <span className="t-xs muted">Open now</span>
+          <span className="h-section mono">{openCount}</span>
         </div>
         <div className="glass-card stack-xs">
-          <span className="t-xs muted">Encrypted trades placed</span>
-          <span className="h-section mono" style={{ color: "#d4d4d8" }}>
-            {totalBets}
-          </span>
+          <span className="t-xs muted">Multi outcome</span>
+          <span className="h-section mono">{multiCount}</span>
+        </div>
+        <div className="glass-card stack-xs">
+          <span className="t-xs muted">Encrypted trades</span>
+          <span className="h-section mono">{totalBets}</span>
         </div>
       </div>
 
       {/* Filters & Search */}
       <div className="row-between">
         <div className="tab-bar" role="tablist" aria-label="Filter markets">
-          {(["all", "open", "settled"] as const).map((f) => (
+          {(["all", "open", "multi", "settled"] as const).map((f) => (
             <button
               key={f}
               type="button"
@@ -125,7 +125,13 @@ export function MarketsPage({
               className={`tab-btn ${filter === f ? "is-active" : ""}`}
               onClick={() => setFilter(f)}
             >
-              {f === "all" ? "All" : f === "open" ? "Open" : "Settled"}
+              {f === "all"
+                ? "All"
+                : f === "open"
+                ? "Open"
+                : f === "multi"
+                ? "Multi outcome"
+                : "Settled"}
             </button>
           ))}
         </div>
@@ -133,7 +139,7 @@ export function MarketsPage({
         <div style={{ position: "relative", minWidth: 260, flex: "0 1 320px" }}>
           <MagnifyingGlass
             size={15}
-            color="#767887"
+            color="#71717a"
             style={{ position: "absolute", left: 12, top: "50%", transform: "translateY(-50%)" }}
           />
           <input
@@ -141,15 +147,16 @@ export function MarketsPage({
             style={{ paddingLeft: 36, borderRadius: "var(--r-full)" }}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search markets..."
+            placeholder="Search questions or options..."
             aria-label="Search markets"
           />
         </div>
       </div>
 
-      {/* Market Card Grid */}
+      {/* Cards Grid */}
       {loading && markets.length === 0 ? (
-        <div className="grid-3">
+        <div className="grid-2">
+          <div className="skeleton" />
           <div className="skeleton" />
           <div className="skeleton" />
           <div className="skeleton" />
@@ -157,7 +164,7 @@ export function MarketsPage({
       ) : filtered.length === 0 ? (
         <div className="glass-card stack-sm" style={{ textAlign: "center", padding: 48, alignItems: "center" }}>
           <h2 className="h-card">No markets match your filter</h2>
-          <p className="t-sm muted">Clear your search or launch a brand new confidential market.</p>
+          <p className="t-sm muted">Clear your search or launch a new binary or multi outcome market.</p>
           <button
             type="button"
             className="btn btn-pill btn-white btn-sm"
@@ -170,11 +177,18 @@ export function MarketsPage({
           </button>
         </div>
       ) : (
-        <div className="grid-3">
+        <div className="grid-2">
           {filtered.map((m) => {
-            const st = m.publicSnapshotYes + m.publicSnapshotNo;
-            const yp = st > 0n ? Number((m.publicSnapshotYes * 100n) / st) : null;
+            const total = m.publicSnapshotPools.reduce((a, b) => a + b, 0n);
             const dots = Math.min(Math.max(m.minBatchSize, 3), 8);
+            const ranked = m.outcomes
+              .map((label, idx) => ({
+                label,
+                idx,
+                amount: m.publicSnapshotPools[idx] ?? 0n,
+                pct: total > 0n ? Number(((m.publicSnapshotPools[idx] ?? 0n) * 1000n) / total) / 10 : 0,
+              }))
+              .sort((a, b) => b.pct - a.pct);
 
             return (
               <article
@@ -194,9 +208,12 @@ export function MarketsPage({
                   <div className="row">
                     <span className="t-xs subtle mono">#{m.id}</span>
                     <span className="badge badge-blue">
-                      {m.resolutionType === "ChainlinkAboveOrEqual"
-                        ? `BNB >= $${(Number(m.targetPrice) / 1e8).toFixed(0)}`
+                      {m.resolutionType === "ChainlinkBrackets"
+                        ? "Chainlink feed"
                         : "Arbiter"}
+                    </span>
+                    <span className="badge">
+                      {m.outcomes.length} options
                     </span>
                   </div>
                   <span
@@ -212,35 +229,56 @@ export function MarketsPage({
                   </span>
                 </div>
 
-                <h2 className="h-card" style={{ minHeight: 52 }}>
-                  {m.question}
-                </h2>
+                <h2 className="h-card">{m.question}</h2>
 
-                {yp !== null ? (
+                {total > 0n ? (
                   <div className="stack-xs">
-                    <div className="odds-bar">
-                      <div className="odds-bar-yes" style={{ width: `${yp}%` }} />
-                      <div className="odds-bar-no" style={{ width: `${100 - yp}%` }} />
-                    </div>
-                    <div className="row-between t-xs mono">
-                      <span style={{ color: "#ffffff" }}>YES {yp}%</span>
-                      <span className="subtle">{formatUsdc(st, 0)} cUSDC</span>
-                      <span style={{ color: "#a1a1aa" }}>NO {100 - yp}%</span>
-                    </div>
+                    {ranked.slice(0, 4).map((opt) => (
+                      <div key={opt.idx} className="stack-xs" style={{ gap: 3 }}>
+                        <div className="row-between t-xs">
+                          <span style={{ color: "#e4e4e7" }}>{opt.label}</span>
+                          <span className="mono" style={{ color: "#ffffff" }}>
+                            {opt.pct.toFixed(1)}%
+                          </span>
+                        </div>
+                        <div className="odds-bar" style={{ height: 5 }}>
+                          <div
+                            className="odds-bar-yes"
+                            style={{
+                              width: `${opt.pct}%`,
+                              opacity: opt.idx === ranked[0].idx ? 1 : 0.45,
+                            }}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                    {ranked.length > 4 && (
+                      <span className="t-xs subtle">+{ranked.length - 4} more outcomes</span>
+                    )}
                   </div>
                 ) : (
-                  <div className="inner-panel t-xs muted" style={{ padding: "10px 12px" }}>
-                    <Lock size={12} style={{ marginRight: 5, verticalAlign: "-2px" }} />
-                    Odds sealed until batch of {m.minBatchSize} trades
+                  <div className="inner-panel stack-xs">
+                    <div className="t-xs muted">
+                      <Lock size={12} style={{ marginRight: 5, verticalAlign: "-2px" }} />
+                      Odds sealed until batch of {m.minBatchSize} encrypted trades
+                    </div>
+                    <div className="row" style={{ gap: 6 }}>
+                      {m.outcomes.slice(0, 4).map((o) => (
+                        <span key={o} className="badge">
+                          {o}
+                        </span>
+                      ))}
+                      {m.outcomes.length > 4 && (
+                        <span className="t-xs subtle">+{m.outcomes.length - 4}</span>
+                      )}
+                    </div>
                   </div>
                 )}
 
                 <div className="row-between" style={{ marginTop: "auto" }}>
                   <span className="t-xs muted">
                     <Clock size={12} style={{ marginRight: 4, verticalAlign: "-2px" }} />
-                    {m.status === "Open"
-                      ? formatCountdown(m.bettingDeadline, nowSec)
-                      : m.status}
+                    {m.status === "Open" ? formatCountdown(m.bettingDeadline, nowSec) : m.status}
                   </span>
                   <div className="row">
                     <div className="batch-dots" aria-hidden="true">
@@ -265,7 +303,9 @@ export function MarketsPage({
                     color: "#ffffff",
                   }}
                 >
-                  <span>{m.totalBetCount} encrypted trades</span>
+                  <span>
+                    {m.totalBetCount} trades{total > 0n ? ` • ${formatUsdc(total, 0)} cUSDC` : ""}
+                  </span>
                   <span className="row" style={{ gap: 4 }}>
                     Trade <ArrowRight size={13} />
                   </span>
