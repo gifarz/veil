@@ -1,0 +1,13 @@
+{
+  "97": {
+    "network": "bscTestnet",
+    "chainId": 97,
+    "veilMarket": "0x7a689E6C55Dd83c1f43B60bE05f96E5F253b07D5",
+    "cUsdcMock": "0xbD875FBC6048461f703691793049Da082CeF9e78",
+    "usdcMock": "0xf468c93b4f9c5fc72698d0674b7c5c61ced124dc",
+    "wrappersRegistry": "0x84c5B9669b1BA109D31096c64AFEF1473Ac4Db43",
+    "chainlinkBnbUsd": "0x2514895c72f50D8bd4B4F9b1110F0D6bD2c97526",
+    "deployTxHash": "0x820f775c5cac792a9ee5b3a31b4856e5a437e7eceb83f5c92b6297ce0ea02a2b",
+    "deployedAt": "2026-12-21T14:01:08.720Z"
+  }
+}

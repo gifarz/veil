@@ -1,0 +1,26 @@
+# Secrets & environment variables (NEVER commit)
+.env
+.env.*
+!.env.example
+contracts/.env
+web/.env
+
+# Dependencies
+node_modules/
+contracts/node_modules/
+web/node_modules/
+
+# Build & Hardhat outputs
+contracts/artifacts/
+contracts/cache/
+contracts/dist/
+contracts/types/
+contracts/fhevmTemp/
+web/dist/
+web/.vite/
+
+# Logs & OS junk
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
