@@ -169,6 +169,7 @@ async function main() {
         resolutionTime: deadline,
         tailBuffer: 0n,
         minBatchSize: 3,
+        minBatchDuration: 60n,
         resolutionType: 0,
         priceFeed: zeroAddress,
         upperBounds: [],
@@ -217,7 +218,22 @@ async function main() {
     console.log(`  bet ${i + 1}/3 CONFIRMED | gas=${receipt.gasUsed} | tx: ${betHash}`);
   }
 
-  // 3. Request batch odds snapshot
+  // 3. Wait for minBatchDuration (60s) then request batch odds snapshot
+  const mvBeforeSnap = await publicClient.readContract({
+    address: VEIL_ADDR,
+    abi: VEIL_ABI,
+    functionName: "getMarket",
+    args: [marketId],
+  });
+  const snapReadyAt = BigInt(mvBeforeSnap.batchOpenedAt) + BigInt(mvBeforeSnap.minBatchDuration);
+  while (true) {
+    const blk = await publicClient.getBlock();
+    const waitRem = Number(snapReadyAt - blk.timestamp);
+    if (waitRem <= 0) break;
+    console.log(`Waiting ${waitRem}s for minBatchDuration gate...`);
+    await sleep(Math.min(waitRem + 2, 15) * 1000);
+  }
+
   const reqSnapHash = await deployerWallet.writeContract({
     address: VEIL_ADDR,
     abi: VEIL_ABI,

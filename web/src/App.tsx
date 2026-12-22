@@ -471,7 +471,7 @@ export default function App() {
         setLiveOperator(true);
       }
 
-      setFheProgress({ step: 2, label: "Loading Zama FHE & encrypting choice" });
+      setFheProgress({ step: 2, label: "Encrypting in browser (~15–30s on Zama FHE)" });
       const { encryptBetInputs } = await loadFheClient();
       const { encOutcomeIndex, encAmount, inputProof } = await encryptBetInputs(
         activeVeilAddr,

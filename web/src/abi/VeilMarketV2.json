@@ -5,6 +5,11 @@
         "internalType": "address",
         "name": "bettingToken_",
         "type": "address"
+      },
+      {
+        "internalType": "address[]",
+        "name": "initialAllowedFeeds",
+        "type": "address[]"
       }
     ],
     "stateMutability": "nonpayable",
@@ -13,6 +18,22 @@
   {
     "inputs": [],
     "name": "AlreadyClaimed",
+    "type": "error"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint64",
+        "name": "current",
+        "type": "uint64"
+      },
+      {
+        "internalType": "uint64",
+        "name": "readyAt",
+        "type": "uint64"
+      }
+    ],
+    "name": "BatchDurationNotElapsed",
     "type": "error"
   },
   {
@@ -160,6 +181,11 @@
   },
   {
     "inputs": [],
+    "name": "UnapprovedPriceFeed",
+    "type": "error"
+  },
+  {
+    "inputs": [],
     "name": "Unauthorized",
     "type": "error"
   },
@@ -276,6 +302,12 @@
       },
       {
         "indexed": false,
+        "internalType": "uint64",
+        "name": "minBatchDuration",
+        "type": "uint64"
+      },
+      {
+        "indexed": false,
         "internalType": "string",
         "name": "question",
         "type": "string"
@@ -376,6 +408,25 @@
       }
     ],
     "name": "PositionClaimed",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "feed",
+        "type": "address"
+      },
+      {
+        "indexed": false,
+        "internalType": "bool",
+        "name": "allowed",
+        "type": "bool"
+      }
+    ],
+    "name": "PriceFeedAllowed",
     "type": "event"
   },
   {
@@ -494,6 +545,25 @@
     "type": "function"
   },
   {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "feed",
+        "type": "address"
+      }
+    ],
+    "name": "allowedPriceFeeds",
+    "outputs": [
+      {
+        "internalType": "bool",
+        "name": "allowed",
+        "type": "bool"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
     "inputs": [],
     "name": "bettingToken",
     "outputs": [
@@ -585,6 +655,11 @@
             "type": "uint32"
           },
           {
+            "internalType": "uint64",
+            "name": "minBatchDuration",
+            "type": "uint64"
+          },
+          {
             "internalType": "enum VeilMarketV2.ResolutionType",
             "name": "resolutionType",
             "type": "uint8"
@@ -614,6 +689,19 @@
       }
     ],
     "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "feedAdmin",
+    "outputs": [
+      {
+        "internalType": "address",
+        "name": "",
+        "type": "address"
+      }
+    ],
+    "stateMutability": "view",
     "type": "function"
   },
   {
@@ -758,6 +846,16 @@
             "internalType": "uint32",
             "name": "minBatchSize",
             "type": "uint32"
+          },
+          {
+            "internalType": "uint64",
+            "name": "minBatchDuration",
+            "type": "uint64"
+          },
+          {
+            "internalType": "uint64",
+            "name": "batchOpenedAt",
+            "type": "uint64"
           },
           {
             "internalType": "uint32",
@@ -952,6 +1050,24 @@
       }
     ],
     "name": "resolveWithOracle",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "feed",
+        "type": "address"
+      },
+      {
+        "internalType": "bool",
+        "name": "allowed",
+        "type": "bool"
+      }
+    ],
+    "name": "setPriceFeedAllowed",
     "outputs": [],
     "stateMutability": "nonpayable",
     "type": "function"

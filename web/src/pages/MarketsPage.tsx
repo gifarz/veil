@@ -86,8 +86,8 @@ export function MarketsPage({
           <div className="page-header-copy">
             <h1 className="h-page vaultra-gradient-text">Encrypted Markets</h1>
             <p className="t-body">
-              Binary and multi outcome prediction markets. Odds update every 3 trades, so no single
-              trade can be traced.
+              Binary and multi outcome prediction markets with batch-sealed odds. Privacy
+              strengthens with larger batches and time windows.
             </p>
           </div>
         </div>
@@ -228,6 +228,9 @@ export function MarketsPage({
                     <span className="badge">
                       {m.outcomes.length} options
                     </span>
+                    {m.question.startsWith("Live E2E Verification:") && (
+                      <span className="badge badge-orchid">E2E Proof</span>
+                    )}
                   </div>
                   <span
                     className={`badge ${
@@ -273,7 +276,10 @@ export function MarketsPage({
                   <div className="inner-panel stack-xs">
                     <div className="t-xs muted">
                       <Lock size={12} style={{ marginRight: 5, verticalAlign: "-2px" }} />
-                      Odds update every {m.minBatchSize} trades so no trade can be traced
+                      Batch-sealed until ≥{m.minBatchSize} trades
+                      {m.minBatchDuration > 0
+                        ? ` and ${Math.max(1, Math.round(m.minBatchDuration / 60))}m window`
+                        : ""}
                     </div>
                     <div className="row" style={{ gap: 6 }}>
                       {m.outcomes.slice(0, 4).map((o) => (

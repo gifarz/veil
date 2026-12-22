@@ -25,7 +25,7 @@ async function main() {
   }
 
   const deployer = new Wallet(privateKey, provider);
-  console.log("=== Deploying VeilMarketV2 (Multi-Outcome) to BSC Testnet (97) ===");
+  console.log("=== Deploying Hardened VeilMarketV2 to BSC Testnet (97) ===");
   console.log("Deployer:", deployer.address, "| Balance:", formatEther(await provider.getBalance(deployer.address)), "tBNB");
 
   const cUsdcAddress = process.env.CUSDC_MOCK || CANONICAL_BSC_TESTNET.CUSDC_MOCK;
@@ -38,85 +38,91 @@ async function main() {
   const artifact = JSON.parse(fs.readFileSync(artifactPath, "utf8"));
 
   const factory = new ContractFactory(artifact.abi, artifact.bytecode, deployer);
-  const veil = await factory.deploy(cUsdcAddress);
+  const veil = await factory.deploy(cUsdcAddress, [priceFeedAddress]);
   await veil.waitForDeployment();
   const veilAddress = await veil.getAddress();
   const deployTx = veil.deploymentTransaction();
+  const receipt = deployTx ? await deployTx.wait() : null;
+  const deployBlock = receipt ? receipt.blockNumber : 0;
   console.log("VeilMarketV2 deployed at:", veilAddress);
-  console.log("Deploy tx:", deployTx?.hash);
+  console.log("Deploy tx:", deployTx?.hash, "| Block:", deployBlock);
 
   const veilContract = new Contract(veilAddress, artifact.abi, deployer);
 
   const block = await provider.getBlock("latest");
   const now = BigInt(block ? block.timestamp : Math.floor(Date.now() / 1000));
-  const thirtyThreeDays = 33n * 24n * 3600n;
-  const twentyMinutes = 1200n;
+  const thirtyDays = 30n * 24n * 3600n;
+  const fortyEightHours = 48n * 3600n;
 
-  // Market #0: 4-outcome Chainlink Bracket (33d)
+  // Market #0: 4-outcome Chainlink Bracket (48h — settles during judging!)
   const tx0 = await veilContract.createMarket({
-    question: "Where will BNB/USD close at settlement?",
+    question: "Where will BNB/USD close in 48 hours?",
     outcomes: ["Under $400", "$400 to $450", "$450 to $500", "$500 or above"],
     resolver: deployer.address,
-    bettingDeadline: now + thirtyThreeDays,
-    resolutionTime: now + thirtyThreeDays,
-    tailBuffer: 600n,
+    bettingDeadline: now + fortyEightHours,
+    resolutionTime: now + fortyEightHours,
+    tailBuffer: 300n,
     minBatchSize: 3,
-    resolutionType: 1, // ChainlinkBrackets
+    minBatchDuration: 60n,
+    resolutionType: 1,
     priceFeed: priceFeedAddress,
     upperBounds: [400_00000000n, 450_00000000n, 500_00000000n],
   });
   await tx0.wait();
-  console.log("Seeded #0 (4-outcome Chainlink bracket, 33d) tx:", tx0.hash);
+  console.log("Seeded #0 (4-outcome Chainlink bracket, 48h) tx:", tx0.hash);
 
-  // Market #1: Binary Chainlink (33d)
+  // Market #1: Binary Chainlink BNB/USD >= $450 (30d)
   const tx1 = await veilContract.createMarket({
     question: "Will BNB/USD trade at or above $450.00 at settlement?",
     outcomes: ["NO", "YES"],
     resolver: deployer.address,
-    bettingDeadline: now + thirtyThreeDays,
-    resolutionTime: now + thirtyThreeDays,
+    bettingDeadline: now + thirtyDays,
+    resolutionTime: now + thirtyDays,
     tailBuffer: 600n,
     minBatchSize: 3,
+    minBatchDuration: 60n,
     resolutionType: 1,
     priceFeed: priceFeedAddress,
     upperBounds: [450_00000000n],
   });
   await tx1.wait();
-  console.log("Seeded #1 (Binary Chainlink BNB >= $450, 33d) tx:", tx1.hash);
+  console.log("Seeded #1 (Binary Chainlink BNB >= $450, 30d) tx:", tx1.hash);
 
-  // Market #2: 4-outcome Manual Arbiter (33d)
+  // Market #2: 4-outcome Manual Arbiter (30d)
   const tx2 = await veilContract.createMarket({
     question: "Which track leads BNB Privacy Hackathon submissions?",
     outcomes: ["Zama FHE", "Nym Mixnet", "AnomaPay", "Hinkal"],
     resolver: deployer.address,
-    bettingDeadline: now + thirtyThreeDays,
-    resolutionTime: now + thirtyThreeDays,
+    bettingDeadline: now + thirtyDays,
+    resolutionTime: now + thirtyDays,
     tailBuffer: 600n,
     minBatchSize: 3,
+    minBatchDuration: 60n,
     resolutionType: 0,
     priceFeed: ZeroAddress,
     upperBounds: [],
   });
   await tx2.wait();
-  console.log("Seeded #2 (4-outcome Manual Arbiter, 33d) tx:", tx2.hash);
+  console.log("Seeded #2 (4-outcome Manual Arbiter, 30d) tx:", tx2.hash);
 
-  // Market #3: Quick Demo 3-outcome Chainlink Bracket (20m, zero tail buffer)
+  // Market #3: 3-outcome Chainlink Bracket (48h quick judge demo)
   const tx3 = await veilContract.createMarket({
-    question: "Quick Demo: BNB/USD price bracket at close?",
+    question: "Judge Demo: BNB/USD 48h price bracket",
     outcomes: ["Under $420", "$420 to $460", "$460 or above"],
     resolver: deployer.address,
-    bettingDeadline: now + twentyMinutes,
-    resolutionTime: now + twentyMinutes,
+    bettingDeadline: now + fortyEightHours,
+    resolutionTime: now + fortyEightHours,
     tailBuffer: 0n,
     minBatchSize: 3,
+    minBatchDuration: 60n,
     resolutionType: 1,
     priceFeed: priceFeedAddress,
     upperBounds: [420_00000000n, 460_00000000n],
   });
   await tx3.wait();
-  console.log("Seeded #3 (Quick Demo 3-outcome Chainlink, 20m) tx:", tx3.hash);
+  console.log("Seeded #3 (Judge Demo 3-outcome Chainlink, 48h) tx:", tx3.hash);
 
-  // Authorize VeilMarketV2 as operator on cUSDCMock for deployer
+  // Authorize new VeilMarketV2 as operator on cUSDCMock for deployer
   try {
     const cusdc = new Contract(
       cUsdcAddress,
@@ -138,10 +144,12 @@ async function main() {
     ...prev97,
     network: "bscTestnet",
     chainId: 97,
-    veilMarketV1: prev97.veilMarketV1 || prev97.veilMarket || "",
+    veilMarketV1: prev97.veilMarketV1 || "",
+    veilMarketV2Prev: prev97.veilMarketV2 || prev97.veilMarket || "",
     veilMarket: veilAddress,
     veilMarketV2: veilAddress,
     deployV2TxHash: deployTx?.hash || null,
+    deployV2Block: deployBlock,
     cUsdcMock: cUsdcAddress,
     usdcMock: CANONICAL_BSC_TESTNET.USDC_MOCK,
     wrappersRegistry: CANONICAL_BSC_TESTNET.WRAPPERS_REGISTRY,

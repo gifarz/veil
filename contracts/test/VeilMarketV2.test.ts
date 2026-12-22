@@ -7,7 +7,7 @@ import type { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/signer
 const ONE_USDC = 1_000_000n;
 const MAX_UINT48 = (1n << 48n) - 1n;
 
-describe("VeilMarketV2 — Multi-Outcome Confidential Batch-Odds Markets (2–8 Options)", function () {
+describe("VeilMarketV2 — Hardened Multi-Outcome Confidential Batch-Odds Markets", function () {
   let deployer: HardhatEthersSigner;
   let alice: HardhatEthersSigner;
   let bob: HardhatEthersSigner;
@@ -21,6 +21,7 @@ describe("VeilMarketV2 — Multi-Outcome Confidential Batch-Odds Markets (2–8 
 
   let cusdcAddr: string;
   let veilAddr: string;
+  let feedAddr: string;
 
   async function deployFixture() {
     [deployer, alice, bob, carol, dave] = await ethers.getSigners();
@@ -38,9 +39,10 @@ describe("VeilMarketV2 — Multi-Outcome Confidential Batch-Odds Markets (2–8 
     const feedFactory = await ethers.getContractFactory("MockV3Aggregator");
     priceFeed = await feedFactory.deploy(8, "BNB / USD", 440_00000000n);
     await priceFeed.waitForDeployment();
+    feedAddr = await priceFeed.getAddress();
 
     const veilFactory = await ethers.getContractFactory("VeilMarketV2");
-    veil = await veilFactory.deploy(cusdcAddr);
+    veil = await veilFactory.deploy(cusdcAddr, [feedAddr]);
     await veil.waitForDeployment();
     veilAddr = await veil.getAddress();
   }
@@ -80,7 +82,7 @@ describe("VeilMarketV2 — Multi-Outcome Confidential Batch-Odds Markets (2–8 
     await deployFixture();
   });
 
-  it("executes 4-outcome ChainlinkBrackets happy path with K-anonymous snapshot and exact payouts", async function () {
+  it("executes 4-outcome ChainlinkBrackets happy path with time-gated K-anonymous snapshot and exact payouts", async function () {
     await fundAndApprove(alice, 1000n * ONE_USDC);
     await fundAndApprove(bob, 1000n * ONE_USDC);
     await fundAndApprove(carol, 1000n * ONE_USDC);
@@ -88,7 +90,6 @@ describe("VeilMarketV2 — Multi-Outcome Confidential Batch-Odds Markets (2–8 
 
     const now = BigInt(await time.latest());
     const deadline = now + 3600n;
-    const feedAddr = await priceFeed.getAddress();
 
     await veil.createMarket({
       question: "Where will BNB/USD close?",
@@ -98,19 +99,19 @@ describe("VeilMarketV2 — Multi-Outcome Confidential Batch-Odds Markets (2–8 
       resolutionTime: deadline + 300n,
       tailBuffer: 300n,
       minBatchSize: 3,
-      resolutionType: 1, // ChainlinkBrackets
+      minBatchDuration: 600n,
+      resolutionType: 1,
       priceFeed: feedAddr,
       upperBounds: [400_00000000n, 450_00000000n, 500_00000000n],
     });
 
-    // Alice -> bucket 1 ($400-$450): 100, Bob -> bucket 0: 200, Carol -> bucket 1: 300
     const rAlice = await placeEncryptedBet(alice, 0n, 1, 100n * ONE_USDC);
     await placeEncryptedBet(bob, 0n, 0, 200n * ONE_USDC);
     await placeEncryptedBet(carol, 0n, 1, 300n * ONE_USDC);
 
     console.log("    [Metrics V2] 4-outcome placeBet HCU:", fhevm.computeTransactionHCU(rAlice).globalHCU);
 
-    // ACL check: Alice sees bucket 1 = 100, others = 0
+    // ACL isolation: Alice sees her own bucket 1 = 100, bucket 0 = 0
     const alicePos = await veil.getPositionHandles(0n, alice.address);
     expect(
       await fhevm.userDecryptEuint(FhevmType.euint64, alicePos.stakes[1], veilAddr, alice)
@@ -119,11 +120,26 @@ describe("VeilMarketV2 — Multi-Outcome Confidential Batch-Odds Markets (2–8 
       await fhevm.userDecryptEuint(FhevmType.euint64, alicePos.stakes[0], veilAddr, alice)
     ).to.equal(0n);
 
-    // Request batch odds snapshot (K = 3 met!)
+    // ACL isolation: Bob MUST NOT be able to decrypt Alice's stake handle
+    let unauthorizedFailed = false;
+    try {
+      await fhevm.userDecryptEuint(FhevmType.euint64, alicePos.stakes[1], veilAddr, bob);
+    } catch {
+      unauthorizedFailed = true;
+    }
+    expect(unauthorizedFailed).to.equal(true);
+
+    // Even with K=3 met, snapshot MUST revert until minBatchDuration (600s) elapses
+    await expect(veil.requestOddsSnapshot(0n)).to.be.revertedWithCustomError(
+      veil,
+      "BatchDurationNotElapsed"
+    );
+
+    await time.increase(600);
     await veil.requestOddsSnapshot(0n);
     const pendingSnap = await veil.getPendingHandles(0n);
 
-    // Dave bets bucket 3 (>= $500) 400 WHILE snapshot decrypt is in flight
+    // Dave bets bucket 3 while snapshot decryption is in flight
     await placeEncryptedBet(dave, 0n, 3, 400n * ONE_USDC);
 
     const snapDec = await fhevm.publicDecrypt(pendingSnap.snapshotHandles);
@@ -134,7 +150,12 @@ describe("VeilMarketV2 — Multi-Outcome Confidential Batch-Odds Markets (2–8 
 
     await veil.finalizeOddsSnapshot(0n, clearSnap, snapDec.decryptionProof);
 
-    // Fast forward & resolve Chainlink at $432.50 -> bucket 1 wins!
+    // Replay of snapshot proof must revert
+    await expect(
+      veil.finalizeOddsSnapshot(0n, clearSnap, snapDec.decryptionProof)
+    ).to.be.revertedWithCustomError(veil, "SnapshotNotPending");
+
+    // Fast forward & resolve Chainlink at $432.50 -> bucket 1 wins
     await time.increaseTo(deadline + 300n);
     await priceFeed.updateAnswer(432_50000000n);
     await veil.resolveWithOracle(0n);
@@ -151,7 +172,11 @@ describe("VeilMarketV2 — Multi-Outcome Confidential Batch-Odds Markets (2–8 
 
     await veil.finalizeSettlement(0n, clearSettle, settleDec.decryptionProof);
 
-    // Total pool = 1000, winning bucket 1 = 400 -> 2.5x payout!
+    // Replay of settlement proof must revert
+    await expect(
+      veil.finalizeSettlement(0n, clearSettle, settleDec.decryptionProof)
+    ).to.be.revertedWithCustomError(veil, "InvalidStatus");
+
     const rClaim = await (await veil.connect(alice).claim(0n)).wait();
     console.log("    [Metrics V2] 4-outcome claim HCU:", fhevm.computeTransactionHCU(rClaim).globalHCU);
 
@@ -179,6 +204,7 @@ describe("VeilMarketV2 — Multi-Outcome Confidential Batch-Odds Markets (2–8 
       resolutionTime: now + 3900n,
       tailBuffer: 0n,
       minBatchSize: 3,
+      minBatchDuration: 0n,
       resolutionType: 0,
       priceFeed: ethers.ZeroAddress,
       upperBounds: [],
@@ -202,7 +228,6 @@ describe("VeilMarketV2 — Multi-Outcome Confidential Batch-Odds Markets (2–8 
 
     await veil.connect(alice).claim(0n);
     await veil.connect(carol).claim(0n);
-    // Total = 400, bucket 6 = 200 -> 2x payout!
     expect(await decryptCusdcBalance(alice)).to.equal(600n * ONE_USDC);
     expect(await decryptCusdcBalance(carol)).to.equal(600n * ONE_USDC);
   });
@@ -220,16 +245,15 @@ describe("VeilMarketV2 — Multi-Outcome Confidential Batch-Odds Markets (2–8 
       resolutionTime: now + 3900n,
       tailBuffer: 0n,
       minBatchSize: 3,
+      minBatchDuration: 0n,
       resolutionType: 0,
       priceFeed: ethers.ZeroAddress,
       upperBounds: [],
     });
 
-    // Out-of-range index 99 -> transfers 0 silently, Alice keeps all 100 cUSDC!
     await placeEncryptedBet(alice, 0n, 99, 50n * ONE_USDC);
     expect(await decryptCusdcBalance(alice)).to.equal(100n * ONE_USDC);
 
-    // Legit bet + Bob attempts 1M fake bet with only 10 cUSDC -> transfers 0
     await placeEncryptedBet(alice, 0n, 0, 100n * ONE_USDC);
     await placeEncryptedBet(bob, 0n, 0, 1_000_000n * ONE_USDC);
 
@@ -244,7 +268,7 @@ describe("VeilMarketV2 — Multi-Outcome Confidential Batch-Odds Markets (2–8 
     expect(clear).to.deep.equal([100n * ONE_USDC, 0n, 0n]);
   });
 
-  it("refunds all stakes privately on zero-winner or cancelled multi-outcome market", async function () {
+  it("refunds all stakes privately on zero-winner market", async function () {
     await fundAndApprove(alice, 300n * ONE_USDC);
     const now = BigInt(await time.latest());
     await veil.createMarket({
@@ -255,6 +279,7 @@ describe("VeilMarketV2 — Multi-Outcome Confidential Batch-Odds Markets (2–8 
       resolutionTime: now + 3900n,
       tailBuffer: 0n,
       minBatchSize: 3,
+      minBatchDuration: 0n,
       resolutionType: 0,
       priceFeed: ethers.ZeroAddress,
       upperBounds: [],
@@ -264,7 +289,7 @@ describe("VeilMarketV2 — Multi-Outcome Confidential Batch-Odds Markets (2–8 
     await placeEncryptedBet(alice, 0n, 1, 50n * ONE_USDC);
 
     await time.increaseTo(now + 3900n);
-    await veil.resolveManual(0n, 2); // nobody bet bucket 2
+    await veil.resolveManual(0n, 2);
 
     const pending = await veil.getPendingHandles(0n);
     const dec = await fhevm.publicDecrypt(pending.settlementHandles);
@@ -277,10 +302,97 @@ describe("VeilMarketV2 — Multi-Outcome Confidential Batch-Odds Markets (2–8 
     expect(await decryptCusdcBalance(alice)).to.equal(300n * ONE_USDC);
   });
 
+  it("allows permissionless emergency cancel from a stalled Resolving state and refunds stakes", async function () {
+    await fundAndApprove(alice, 250n * ONE_USDC);
+    const now = BigInt(await time.latest());
+    const deadline = now + 1800n;
+    const resolutionTime = now + 1800n;
+
+    await veil.createMarket({
+      question: "Stalled KMS escape hatch",
+      outcomes: ["NO", "YES"],
+      resolver: deployer.address,
+      bettingDeadline: deadline,
+      resolutionTime,
+      tailBuffer: 0n,
+      minBatchSize: 3,
+      minBatchDuration: 0n,
+      resolutionType: 0,
+      priceFeed: ethers.ZeroAddress,
+      upperBounds: [],
+    });
+
+    await placeEncryptedBet(alice, 0n, 1, 120n * ONE_USDC);
+    await time.increaseTo(resolutionTime);
+    await veil.resolveManual(0n, 1);
+
+    // Before EMERGENCY_CANCEL_GRACE (7 days), neither bob nor resolver may cancel a Resolving market
+    await expect(veil.connect(bob).cancelMarket(0n)).to.be.revertedWithCustomError(
+      veil,
+      "Unauthorized"
+    );
+    await expect(veil.connect(deployer).cancelMarket(0n)).to.be.revertedWithCustomError(
+      veil,
+      "Unauthorized"
+    );
+
+    // After 7 days, anyone can trigger emergency cancellation & Alice recovers 100% privately
+    await time.increaseTo(resolutionTime + 7n * 24n * 3600n);
+    await veil.connect(bob).cancelMarket(0n);
+    await veil.connect(alice).claim(0n);
+
+    expect(await decryptCusdcBalance(alice)).to.equal(250n * ONE_USDC);
+  });
+
+  it("clears pending snapshot cleanly when market resolves before snapshot finalization", async function () {
+    await fundAndApprove(alice, 200n * ONE_USDC);
+    await fundAndApprove(bob, 200n * ONE_USDC);
+    await fundAndApprove(carol, 200n * ONE_USDC);
+    const now = BigInt(await time.latest());
+    const deadline = now + 1800n;
+
+    await veil.createMarket({
+      question: "Pending snapshot race",
+      outcomes: ["A", "B"],
+      resolver: deployer.address,
+      bettingDeadline: deadline,
+      resolutionTime: deadline,
+      tailBuffer: 0n,
+      minBatchSize: 3,
+      minBatchDuration: 0n,
+      resolutionType: 0,
+      priceFeed: ethers.ZeroAddress,
+      upperBounds: [],
+    });
+
+    await placeEncryptedBet(alice, 0n, 0, 50n * ONE_USDC);
+    await placeEncryptedBet(bob, 0n, 1, 50n * ONE_USDC);
+    await placeEncryptedBet(carol, 0n, 0, 50n * ONE_USDC);
+
+    await veil.requestOddsSnapshot(0n);
+    const pendingSnap = await veil.getPendingHandles(0n);
+    expect(pendingSnap.snapshotPending).to.equal(true);
+    const snapDec = await fhevm.publicDecrypt(pendingSnap.snapshotHandles);
+    const clearSnap = pendingSnap.snapshotHandles.map(
+      (h: string) => snapDec.clearValues[h as `0x${string}`] as bigint
+    );
+
+    // Market resolves before snapshot is finalized
+    await time.increaseTo(deadline);
+    await veil.resolveManual(0n, 0);
+
+    const mv = await veil.getMarket(0n);
+    expect(mv.snapshotPending).to.equal(false);
+
+    // Stale snapshot finalization must revert cleanly
+    await expect(
+      veil.finalizeOddsSnapshot(0n, clearSnap, snapDec.decryptionProof)
+    ).to.be.revertedWithCustomError(veil, "InvalidStatus");
+  });
+
   it("reverts resolveWithOracle when Chainlink feed data is older than MAX_ORACLE_AGE", async function () {
     const now = BigInt(await time.latest());
     const deadline = now + 3600n;
-    const feedAddr = await priceFeed.getAddress();
 
     await veil.createMarket({
       question: "Stale oracle check",
@@ -290,22 +402,104 @@ describe("VeilMarketV2 — Multi-Outcome Confidential Batch-Odds Markets (2–8 
       resolutionTime: deadline,
       tailBuffer: 0n,
       minBatchSize: 3,
-      resolutionType: 1, // ChainlinkBrackets
+      minBatchDuration: 0n,
+      resolutionType: 1,
       priceFeed: feedAddr,
       upperBounds: [450_00000000n],
     });
 
-    // Advance well past MAX_ORACLE_AGE (2 hours) without updating the oracle answer
     await time.increaseTo(deadline + 3n * 3600n);
     await expect(veil.resolveWithOracle(0n)).to.be.revertedWithCustomError(
       veil,
       "StaleOrInvalidOraclePrice"
     );
 
-    // Updating the feed restores resolution cleanly
     await priceFeed.updateAnswer(460_00000000n);
     await veil.resolveWithOracle(0n);
     const mv = await veil.getMarket(0n);
     expect(mv.winningOutcome).to.equal(1);
+  });
+
+  it("rejects unapproved Chainlink feeds and invalid market configurations", async function () {
+    const fakeFeedFactory = await ethers.getContractFactory("MockV3Aggregator");
+    const fakeFeed = await fakeFeedFactory.deploy(8, "FAKE / USD", 999_00000000n);
+    await fakeFeed.waitForDeployment();
+    const fakeFeedAddr = await fakeFeed.getAddress();
+
+    const now = BigInt(await time.latest());
+    const deadline = now + 3600n;
+
+    // Non-admin cannot allowlist a feed
+    await expect(
+      veil.connect(alice).setPriceFeedAllowed(fakeFeedAddr, true)
+    ).to.be.revertedWithCustomError(veil, "Unauthorized");
+
+    // Spoofed oracle feed rejected
+    await expect(
+      veil.createMarket({
+        question: "Spoofed oracle",
+        outcomes: ["NO", "YES"],
+        resolver: deployer.address,
+        bettingDeadline: deadline,
+        resolutionTime: deadline,
+        tailBuffer: 0n,
+        minBatchSize: 3,
+        minBatchDuration: 0n,
+        resolutionType: 1,
+        priceFeed: fakeFeedAddr,
+        upperBounds: [450_00000000n],
+      })
+    ).to.be.revertedWithCustomError(veil, "UnapprovedPriceFeed");
+
+    // Non-ascending bounds rejected
+    await expect(
+      veil.createMarket({
+        question: "Bad bounds",
+        outcomes: ["A", "B", "C"],
+        resolver: deployer.address,
+        bettingDeadline: deadline,
+        resolutionTime: deadline,
+        tailBuffer: 0n,
+        minBatchSize: 3,
+        minBatchDuration: 0n,
+        resolutionType: 1,
+        priceFeed: feedAddr,
+        upperBounds: [500_00000000n, 450_00000000n],
+      })
+    ).to.be.revertedWithCustomError(veil, "InvalidOracleConfig");
+
+    // Batch size < 3 rejected
+    await expect(
+      veil.createMarket({
+        question: "Too small batch",
+        outcomes: ["A", "B"],
+        resolver: deployer.address,
+        bettingDeadline: deadline,
+        resolutionTime: deadline,
+        tailBuffer: 0n,
+        minBatchSize: 2,
+        minBatchDuration: 0n,
+        resolutionType: 0,
+        priceFeed: ethers.ZeroAddress,
+        upperBounds: [],
+      })
+    ).to.be.revertedWithCustomError(veil, "InvalidBatchSize");
+
+    // > 8 outcomes rejected
+    await expect(
+      veil.createMarket({
+        question: "Too many options",
+        outcomes: ["1", "2", "3", "4", "5", "6", "7", "8", "9"],
+        resolver: deployer.address,
+        bettingDeadline: deadline,
+        resolutionTime: deadline,
+        tailBuffer: 0n,
+        minBatchSize: 3,
+        minBatchDuration: 0n,
+        resolutionType: 0,
+        priceFeed: ethers.ZeroAddress,
+        upperBounds: [],
+      })
+    ).to.be.revertedWithCustomError(veil, "InvalidOutcomeCount");
   });
 });

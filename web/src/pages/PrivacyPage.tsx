@@ -23,7 +23,7 @@ interface Props {
 const FAQS = [
   {
     q: "How do batch odds stop copy trading without blinding the market?",
-    a: "Live pool totals stay encrypted while traders submit orders. Once at least K fresh trades arrive outside the closing tail buffer, Veil freezes a separate snapshot handle pair and asks the KMS to sign only those aggregate sums. Individual trades remain hidden inside the batch crowd while new orders continue flowing.",
+    a: "Live pool totals stay encrypted while traders submit orders. Once at least K fresh trades arrive AND the minimum batch time window (minBatchDuration) has elapsed outside the closing tail buffer, Veil freezes snapshot handles and asks the KMS to sign only those aggregate sums. Stronger privacy depends on larger batch sizes and longer time windows; residual trades in the final batch reveal together at settlement.",
   },
   {
     q: "What stops a zero balance wallet from spoofing a huge encrypted bet?",
@@ -31,11 +31,11 @@ const FAQS = [
   },
   {
     q: "Can observers guess my direction from gas usage or storage writes?",
-    a: "No. Veil exposes a single placeBet entrypoint taking encrypted direction and encrypted amount. Every call performs identical homomorphic arithmetic and writes all four storage slots (yesPool, noPool, user yesStake, and user noStake) using FHE.select.",
+    a: "No. Veil exposes a single placeBet entrypoint taking encrypted outcome index and encrypted amount. Every call performs identical homomorphic arithmetic and updates every outcome pool and user stake slot unconditionally using FHE.select.",
   },
   {
-    q: "What happens if nobody bets on the winning side or a resolver goes offline?",
-    a: "If the verified winning pool total is zero, Veil skips division and privately refunds every participant their full encrypted yesStake plus noStake. If an unresolved market remains open seven days past its resolution time, anyone can call cancelMarket to unlock private refunds.",
+    q: "What happens if nobody bets on the winning side, a resolver goes offline, or KMS stalls?",
+    a: "If the verified winning pool total is zero, Veil skips division and privately refunds every participant their full summed encrypted stakes. If an Open or stalled Resolving market remains unresolved seven days past its resolution time, anyone can call cancelMarket to unlock private refunds without needing KMS settlement proofs.",
   },
   {
     q: "Does Veil hide my IP address or wallet participation?",
@@ -99,7 +99,7 @@ export function PrivacyPage({ activeVeilAddress, logs, onOverrideAddress }: Prop
             <tr>
               <td className="t-sm">Live odds inside current batch</td>
               <td><span className="badge badge-orchid"><Lock size={11} weight="fill" /> Batch sealed</span></td>
-              <td className="t-sm muted">Odds update every 3+ trades (K-anonymous batch) outside closing tail buffer</td>
+              <td className="t-sm muted">Time- and count-gated batch (K ≥ 3 + minBatchDuration) outside tail buffer; privacy depends on crowd size &amp; timing</td>
             </tr>
             <tr>
               <td className="t-sm">Payouts, refunds, and losing positions</td>
@@ -124,8 +124,8 @@ export function PrivacyPage({ activeVeilAddress, logs, onOverrideAddress }: Prop
               <div>Single entrypoint with symmetric loop across all N outcomes; out of range index silently transfers 0.</div>
             </div>
             <div className="inner-panel">
-              <strong style={{ color: "#ffffff" }}>3. Overflow safe euint128 payouts</strong>
-              <div>Widens stakes before division; zero winner and 7 day timeout refunds built in.</div>
+              <strong style={{ color: "#ffffff" }}>3. Overflow safe &amp; KMS-stall safe</strong>
+              <div>euint128 math prevents overflow; allowlisted Chainlink feeds + MAX_ORACLE_AGE + 7 day emergency cancel from Open or Resolving.</div>
             </div>
             <div className="inner-panel">
               <strong style={{ color: "#ffffff" }}>4. Measured HCU efficiency (FHEVM mock)</strong>

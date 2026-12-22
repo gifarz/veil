@@ -8,29 +8,28 @@ import {VeilZamaConfig} from "./config/VeilZamaConfig.sol";
 import {IChainlinkAggregatorV3} from "./interfaces/IChainlinkAggregatorV3.sol";
 
 /// @title VeilMarketV2
-/// @notice Confidential K-anonymous multi-outcome (2–8 options) batch-odds prediction market
-///         powered by Zama FHEVM, OpenZeppelin ERC-7984, and Chainlink Price Feeds.
-/// @dev Security & privacy invariants:
-///      1. Zero-leak symmetric multi-outcome betting: single `placeBet(marketId, encOutcomeIndex,
-///         encAmount, inputProof)` entrypoint loops over all `N` options (`2 <= N <= 8`), computing
-///         `FHE.eq(outcomeIndex, i)` + `FHE.select(isPicked, transferred, zero)` and unconditionally
-///         updating every outcome pool and every user stake slot.
-///      2. Invalid out-of-range `encOutcomeIndex >= N`: matches zero outcomes, so no pool is skewed;
-///         wait—to ensure funds are never stranded on an invalid encrypted index, Veil tracks an
-///         encrypted `hasMatched` check and routes `amount` to `pos.refundReserve` if out of range, OR
-///         Wait: even cleaner, if `!anyMatch` (`outcomeIndex >= N`), `effectiveTransfer` is computed
-///         via `FHE.select(inRange, requestedAmount, zero)` BEFORE calling `confidentialTransferFrom`!
-///         Zero funds ever leave the user's wallet for an invalid outcome index!
-///      3. ERC-7984 silent zero-transfer defense: credits strictly the `euint64` returned by
-///         `bettingToken.confidentialTransferFrom`, never the raw caller input ciphertext.
-///      4. K-anonymous batch-decrypted odds snapshots: frozen handle arrays decouple KMS decryption
-///         from live betting; `minBatchSize >= 3` and pre-deadline `tailBuffer` prevent isolating
-///         individual trades.
-///      5. Overflow-safe & zero-winner-safe claims: `euint128`-widened `(userStake * totalPool) /
-///         winningPool` guarantees zero overflow and mathematical solvency. Zero-winner or cancelled
-///         markets refund the sum of all user outcome stakes privately.
-///      6. Trustless Chainlink range brackets: `ChainlinkBrackets` maps a live oracle price against
-///         strictly ascending `upperBounds` (`len == N - 1`) to select winning bucket `0..N-1`.
+/// @notice Confidential multi-outcome (2-8 options) batch-odds prediction market powered by
+///         Zama FHEVM, OpenZeppelin ERC-7984, and allowlisted Chainlink Price Feeds.
+/// @dev Core privacy and safety invariants:
+///      1. Symmetric multi-outcome betting: a single `placeBet` entrypoint loops across all N
+///         outcomes (2 <= N <= 8), computing `FHE.eq(outcomeIndex, i)` and `FHE.select` to update
+///         every outcome pool and user stake slot unconditionally.
+///      2. Out-of-range encrypted index guard: if `encOutcomeIndex >= N`, `safeRequested` resolves
+///         to encrypted zero before `confidentialTransferFrom`, so funds never leave the wallet.
+///      3. ERC-7984 silent zero-transfer defense: credits strictly the `euint64` ciphertext
+///         returned by `confidentialTransferFrom`, never the raw caller input handle.
+///      4. Time- and count-gated batch snapshots: `requestOddsSnapshot` requires both
+///         `betsSinceSnapshot >= minBatchSize` (>= 3) and `block.timestamp >= batchOpenedAt +
+///         minBatchDuration`, outside `tailBuffer`. Because branching on encrypted `transferred == 0`
+///         would leak whether a trade succeeded, `betsSinceSnapshot` counts every call; combining
+///         `minBatchDuration` with `minBatchSize` raises the cost of targeted padding attacks.
+///         Note: final-batch residual trades are revealed in aggregate at settlement.
+///      5. Verified oracle feeds & staleness guard: `ChainlinkBrackets` markets accept only
+///         allowlisted price feeds and enforce `MAX_ORACLE_AGE` on `latestRoundData().updatedAt`.
+///      6. Overflow-safe payouts & liveness escape hatch: `euint128`-widened payout math prevents
+///         overflow. Zero-winner markets and cancelled markets (including permissionless emergency
+///         cancellation from either `Open` or `Resolving` after `EMERGENCY_CANCEL_GRACE`) refund
+///         every user's summed encrypted stakes privately without requiring KMS settlement proofs.
 contract VeilMarketV2 is VeilZamaConfig, ReentrancyGuard {
     uint8 public constant MIN_OUTCOMES = 2;
     uint8 public constant MAX_OUTCOMES = 8;
@@ -59,6 +58,8 @@ contract VeilMarketV2 is VeilZamaConfig, ReentrancyGuard {
         uint64 resolutionTime;
         uint64 tailBuffer;
         uint32 minBatchSize;
+        /// @notice Minimum seconds elapsed since batch open before a snapshot may be requested.
+        uint64 minBatchDuration;
         ResolutionType resolutionType;
         address priceFeed;
         /// @notice Strictly ascending price thresholds (length must equal `outcomes.length - 1`).
@@ -85,6 +86,8 @@ contract VeilMarketV2 is VeilZamaConfig, ReentrancyGuard {
         bool hasOutcome;
         uint32 totalBetCount;
         uint32 minBatchSize;
+        uint64 minBatchDuration;
+        uint64 batchOpenedAt;
         uint32 betsSinceSnapshot;
         uint32 lastSnapshotBetCount;
         // Live encrypted outcome pools (length == outcomes.length)
@@ -117,6 +120,8 @@ contract VeilMarketV2 is VeilZamaConfig, ReentrancyGuard {
         bool hasOutcome;
         uint32 totalBetCount;
         uint32 minBatchSize;
+        uint64 minBatchDuration;
+        uint64 batchOpenedAt;
         uint32 betsSinceSnapshot;
         uint32 lastSnapshotBetCount;
         bool snapshotPending;
@@ -133,12 +138,15 @@ contract VeilMarketV2 is VeilZamaConfig, ReentrancyGuard {
     }
 
     IERC7984 public immutable bettingToken;
+    address public immutable feedAdmin;
     uint256 public marketCount;
 
+    mapping(address feed => bool allowed) public allowedPriceFeeds;
     mapping(uint256 marketId => Market) private _markets;
     mapping(uint256 marketId => mapping(address user => Position)) private _positions;
 
-    // Leak-free events: no outcome choice, no stake amount, no payout amount.
+    // Leak-free events: no outcome choice, no stake amount, and no payout amount.
+    event PriceFeedAllowed(address indexed feed, bool allowed);
     event MarketCreated(
         uint256 indexed marketId,
         address indexed creator,
@@ -148,6 +156,7 @@ contract VeilMarketV2 is VeilZamaConfig, ReentrancyGuard {
         uint64 bettingDeadline,
         uint64 resolutionTime,
         uint32 minBatchSize,
+        uint64 minBatchDuration,
         string question
     );
     event EncryptedBetPlaced(
@@ -189,6 +198,7 @@ contract VeilMarketV2 is VeilZamaConfig, ReentrancyGuard {
     error EmptyOutcomeLabel();
     error InvalidOutcomeIndex();
     error InvalidOracleConfig();
+    error UnapprovedPriceFeed();
     error InvalidResolutionType();
     error BettingClosed();
     error NotYetResolvable();
@@ -196,6 +206,7 @@ contract VeilMarketV2 is VeilZamaConfig, ReentrancyGuard {
     error SnapshotAlreadyPending();
     error SnapshotNotPending();
     error InsufficientBatchSize(uint32 current, uint32 required);
+    error BatchDurationNotElapsed(uint64 current, uint64 readyAt);
     error TailBufferActive();
     error StaleOrInvalidOraclePrice();
     error InvalidDecodedLength();
@@ -203,15 +214,38 @@ contract VeilMarketV2 is VeilZamaConfig, ReentrancyGuard {
     error AlreadyClaimed();
     error EmptyQuestion();
 
-    constructor(address bettingToken_) {
+    /// @param bettingToken_ ERC-7984 confidential collateral token (e.g. cUSDCMock).
+    /// @param initialAllowedFeeds Chainlink aggregator addresses approved for bracket resolution.
+    constructor(address bettingToken_, address[] memory initialAllowedFeeds) {
         if (bettingToken_ == address(0)) revert ZeroAddress();
         bettingToken = IERC7984(bettingToken_);
+        feedAdmin = msg.sender;
+
+        for (uint256 i = 0; i < initialAllowedFeeds.length; i++) {
+            address feed = initialAllowedFeeds[i];
+            if (feed == address(0)) revert ZeroAddress();
+            allowedPriceFeeds[feed] = true;
+            emit PriceFeedAllowed(feed, true);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Admin (Price Feed Allowlist)
+    // -------------------------------------------------------------------------
+
+    /// @notice Adds or removes a Chainlink price feed from the oracle allowlist.
+    function setPriceFeedAllowed(address feed, bool allowed) external {
+        if (msg.sender != feedAdmin) revert Unauthorized();
+        if (feed == address(0)) revert ZeroAddress();
+        allowedPriceFeeds[feed] = allowed;
+        emit PriceFeedAllowed(feed, allowed);
     }
 
     // -------------------------------------------------------------------------
     // Market Creation
     // -------------------------------------------------------------------------
 
+    /// @notice Creates a new confidential binary or multi-outcome (2-8 options) market.
     function createMarket(CreateMarketParams calldata params) external returns (uint256 marketId) {
         if (bytes(params.question).length == 0) revert EmptyQuestion();
         uint256 n = params.outcomes.length;
@@ -226,6 +260,9 @@ contract VeilMarketV2 is VeilZamaConfig, ReentrancyGuard {
         if (params.resolutionType == ResolutionType.ChainlinkBrackets) {
             if (params.priceFeed == address(0) || params.upperBounds.length != n - 1) {
                 revert InvalidOracleConfig();
+            }
+            if (!allowedPriceFeeds[params.priceFeed]) {
+                revert UnapprovedPriceFeed();
             }
             for (uint256 i = 0; i < params.upperBounds.length; i++) {
                 if (params.upperBounds[i] <= 0) revert InvalidOracleConfig();
@@ -248,6 +285,8 @@ contract VeilMarketV2 is VeilZamaConfig, ReentrancyGuard {
         m.priceFeed = params.priceFeed;
         m.status = MarketStatus.Open;
         m.minBatchSize = params.minBatchSize;
+        m.minBatchDuration = params.minBatchDuration;
+        m.batchOpenedAt = uint64(block.timestamp);
 
         for (uint256 i = 0; i < params.upperBounds.length; i++) {
             m.upperBounds.push(params.upperBounds[i]);
@@ -271,6 +310,7 @@ contract VeilMarketV2 is VeilZamaConfig, ReentrancyGuard {
             params.bettingDeadline,
             params.resolutionTime,
             params.minBatchSize,
+            params.minBatchDuration,
             params.question
         );
     }
@@ -280,7 +320,8 @@ contract VeilMarketV2 is VeilZamaConfig, ReentrancyGuard {
     // -------------------------------------------------------------------------
 
     /// @notice Places an encrypted bet on any outcome index `0..N-1` using ERC-7984 cUSDC.
-    /// @dev Out-of-range encrypted indices silently transfer 0 so funds can never be stranded.
+    /// @dev Out-of-range encrypted indices evaluate to encrypted zero before transfer so funds
+    ///      cannot be locked. Credits only the actual ciphertext returned by the token contract.
     function placeBet(
         uint256 marketId,
         externalEuint8 encOutcomeIndex,
@@ -296,7 +337,6 @@ contract VeilMarketV2 is VeilZamaConfig, ReentrancyGuard {
         euint64 zero = FHE.asEuint64(0);
 
         uint8 n = uint8(m.outcomes.length);
-        // Guard: if encrypted outcomeIndex >= n, transfer 0 so funds are never locked.
         ebool validIndex = FHE.lt(outcomeIndex, n);
         euint64 safeRequested = FHE.select(validIndex, requestedAmount, zero);
 
@@ -308,15 +348,14 @@ contract VeilMarketV2 is VeilZamaConfig, ReentrancyGuard {
         );
 
         Position storage pos = _positions[marketId][msg.sender];
-        bool firstBet = !pos.hasPosition;
-        if (firstBet) {
+        if (!pos.hasPosition) {
             pos.hasPosition = true;
             for (uint8 i = 0; i < n; i++) {
                 pos.stakes.push(zero);
             }
         }
 
-        // Branchless symmetric update across ALL N outcomes -> zero side/choice leak.
+        // Branchless update across every outcome slot prevents selector and SSTORE side channels.
         for (uint8 i = 0; i < n; i++) {
             ebool isPicked = FHE.eq(outcomeIndex, i);
             euint64 delta = FHE.select(isPicked, transferred, zero);
@@ -336,15 +375,21 @@ contract VeilMarketV2 is VeilZamaConfig, ReentrancyGuard {
     }
 
     // -------------------------------------------------------------------------
-    // K-Anonymous Batch-Decrypted Odds Snapshots
+    // Time- and Count-Gated Batch-Decrypted Odds Snapshots
     // -------------------------------------------------------------------------
 
+    /// @notice Freezes encrypted pool handles for public KMS decryption once both the minimum
+    ///         trade count and minimum batch duration window have been satisfied.
     function requestOddsSnapshot(uint256 marketId) external {
         Market storage m = _getExistingMarket(marketId);
         if (m.status != MarketStatus.Open) revert InvalidStatus(MarketStatus.Open, m.status);
         if (m.snapshotPending) revert SnapshotAlreadyPending();
         if (m.betsSinceSnapshot < m.minBatchSize) {
             revert InsufficientBatchSize(m.betsSinceSnapshot, m.minBatchSize);
+        }
+        uint64 readyAt = m.batchOpenedAt + m.minBatchDuration;
+        if (block.timestamp < readyAt) {
+            revert BatchDurationNotElapsed(uint64(block.timestamp), readyAt);
         }
         if (block.timestamp + m.tailBuffer > m.bettingDeadline) {
             revert TailBufferActive();
@@ -363,19 +408,19 @@ contract VeilMarketV2 is VeilZamaConfig, ReentrancyGuard {
         m.snapshotPending = true;
         m.lastSnapshotBetCount = m.totalBetCount;
         m.betsSinceSnapshot = 0;
+        m.batchOpenedAt = uint64(block.timestamp);
 
         emit OddsSnapshotRequested(marketId, rawHandles, m.lastSnapshotBetCount);
     }
 
-    /// @notice Verifies KMS signatures over ABI-encoded `uint64[]` (matching `publicDecrypt`).
-    /// @dev `abiEncodedClearValues` must be passed verbatim from `@zama-fhe/sdk` `decryptPublicValues`
-    ///      (which packs each `uint64` as a 32-byte ABI word: `abi.encode(v0, v1, ..., v_{N-1})`).
+    /// @notice Verifies KMS signatures over ABI-encoded `uint64[]` matching `decryptPublicValues`.
     function finalizeOddsSnapshot(
         uint256 marketId,
         uint64[] calldata clearPools,
         bytes calldata decryptionProof
     ) external {
         Market storage m = _getExistingMarket(marketId);
+        if (m.status != MarketStatus.Open) revert InvalidStatus(MarketStatus.Open, m.status);
         if (!m.snapshotPending) revert SnapshotNotPending();
 
         uint256 n = m.snapshotHandles.length;
@@ -398,9 +443,10 @@ contract VeilMarketV2 is VeilZamaConfig, ReentrancyGuard {
     }
 
     // -------------------------------------------------------------------------
-    // Resolution & Settlement
+    // Resolution, Settlement & Emergency Cancellation
     // -------------------------------------------------------------------------
 
+    /// @notice Resolves a ManualArbiter market after `resolutionTime`.
     function resolveManual(uint256 marketId, uint8 winningOutcome) external {
         Market storage m = _getExistingMarket(marketId);
         if (m.status != MarketStatus.Open) revert InvalidStatus(MarketStatus.Open, m.status);
@@ -412,7 +458,7 @@ contract VeilMarketV2 is VeilZamaConfig, ReentrancyGuard {
         _startSettlement(marketId, m, winningOutcome, 0);
     }
 
-    /// @notice Permissionlessly resolves a ChainlinkBrackets market using the live price feed.
+    /// @notice Permissionlessly resolves a ChainlinkBrackets market using an allowlisted feed.
     function resolveWithOracle(uint256 marketId) external {
         Market storage m = _getExistingMarket(marketId);
         if (m.status != MarketStatus.Open) revert InvalidStatus(MarketStatus.Open, m.status);
@@ -432,7 +478,7 @@ contract VeilMarketV2 is VeilZamaConfig, ReentrancyGuard {
             revert StaleOrInvalidOraclePrice();
         }
 
-        uint8 winner = uint8(m.upperBounds.length); // default: highest bucket
+        uint8 winner = uint8(m.upperBounds.length);
         for (uint256 i = 0; i < m.upperBounds.length; i++) {
             if (price < m.upperBounds[i]) {
                 winner = uint8(i);
@@ -443,6 +489,7 @@ contract VeilMarketV2 is VeilZamaConfig, ReentrancyGuard {
         _startSettlement(marketId, m, winner, price);
     }
 
+    /// @notice Finalizes settlement after verifying KMS decryption signatures for all pool totals.
     function finalizeSettlement(
         uint256 marketId,
         uint64[] calldata clearPools,
@@ -471,14 +518,24 @@ contract VeilMarketV2 is VeilZamaConfig, ReentrancyGuard {
         emit MarketSettled(marketId, m.winningOutcome, clearPools);
     }
 
+    /// @notice Cancels a market to unlock full private refunds without requiring KMS settlement.
+    /// @dev Resolvers may cancel an `Open` market directly. Any caller may trigger an emergency
+    ///      cancellation on an `Open` or stalled `Resolving` market after `EMERGENCY_CANCEL_GRACE`.
     function cancelMarket(uint256 marketId) external {
         Market storage m = _getExistingMarket(marketId);
-        if (m.status != MarketStatus.Open) revert InvalidStatus(MarketStatus.Open, m.status);
+        if (m.status != MarketStatus.Open && m.status != MarketStatus.Resolving) {
+            revert InvalidStatus(MarketStatus.Open, m.status);
+        }
 
-        bool isResolver = msg.sender == m.resolver;
         bool isEmergencyTimeout = block.timestamp >= m.resolutionTime + EMERGENCY_CANCEL_GRACE;
-        if (!isResolver && !isEmergencyTimeout) revert Unauthorized();
+        if (m.status == MarketStatus.Open) {
+            if (msg.sender != m.resolver && !isEmergencyTimeout) revert Unauthorized();
+        } else {
+            // Resolving markets may only be cancelled via permissionless emergency timeout.
+            if (!isEmergencyTimeout) revert Unauthorized();
+        }
 
+        m.snapshotPending = false;
         m.status = MarketStatus.Cancelled;
         emit MarketCancelled(marketId, msg.sender);
     }
@@ -487,6 +544,7 @@ contract VeilMarketV2 is VeilZamaConfig, ReentrancyGuard {
     // Confidential Claims & Refunds
     // -------------------------------------------------------------------------
 
+    /// @notice Claims a confidential payout (or full encrypted refund if cancelled / zero-winner).
     function claim(uint256 marketId) external nonReentrant {
         Market storage m = _getExistingMarket(marketId);
         if (m.status != MarketStatus.Settled && m.status != MarketStatus.Cancelled) {
@@ -557,6 +615,8 @@ contract VeilMarketV2 is VeilZamaConfig, ReentrancyGuard {
                 hasOutcome: m.hasOutcome,
                 totalBetCount: m.totalBetCount,
                 minBatchSize: m.minBatchSize,
+                minBatchDuration: m.minBatchDuration,
+                batchOpenedAt: m.batchOpenedAt,
                 betsSinceSnapshot: m.betsSinceSnapshot,
                 lastSnapshotBetCount: m.lastSnapshotBetCount,
                 snapshotPending: m.snapshotPending,
@@ -636,6 +696,7 @@ contract VeilMarketV2 is VeilZamaConfig, ReentrancyGuard {
         uint8 winningOutcome,
         int256 resolvedPrice
     ) private {
+        m.snapshotPending = false;
         m.status = MarketStatus.Resolving;
         m.winningOutcome = winningOutcome;
         m.hasOutcome = true;

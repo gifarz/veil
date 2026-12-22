@@ -340,7 +340,7 @@ export function CreateMarketPage({
             <div className="inner-panel stack-xs">
               <div className="t-xs muted">
                 <Lock size={12} style={{ marginRight: 5, verticalAlign: "-2px" }} />
-                Odds sealed until batch of {parsedBatch} encrypted trades
+                Batch-sealed until ≥{parsedBatch} trades &amp; {durationSec <= 1800 ? "1m" : "5m"} window
               </div>
               <div className="row" style={{ gap: 6 }}>
                 {outcomes.map((o, idx) => (

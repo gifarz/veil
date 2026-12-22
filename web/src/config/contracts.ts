@@ -23,7 +23,10 @@ const d97 = (deployments as Record<string, {
   usdcMock: string;
   wrappersRegistry: string | null;
   chainlinkBnbUsd: string;
+  deployV2Block?: number;
 }>)["97"];
+
+export const DEPLOY_BLOCK = d97?.deployV2Block ?? 0;
 
 export const ADDRESSES = {
   WRAPPERS_REGISTRY: (d97?.wrappersRegistry ||

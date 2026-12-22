@@ -2,6 +2,7 @@ import {
   createPublicClient,
   createWalletClient,
   custom,
+  fallback,
   http,
   parseAbiItem,
   zeroAddress,
@@ -16,7 +17,7 @@ import VeilMarketV2Abi from "../abi/VeilMarketV2.json";
 import USDCMockAbi from "../abi/USDCMock.json";
 import ConfidentialUSDCMockAbi from "../abi/ConfidentialUSDCMock.json";
 import ChainlinkAbi from "../abi/IChainlinkAggregatorV3.json";
-import { ADDRESSES, BSC_TESTNET_PARAMS, MAX_UINT48, shortAddr } from "../config/contracts";
+import { ADDRESSES, BSC_TESTNET_PARAMS, DEPLOY_BLOCK, MAX_UINT48, shortAddr } from "../config/contracts";
 import type {
   MarketData,
   MarketEventItem,
@@ -54,7 +55,10 @@ const EVT_CANCELLED = parseAbiItem(
 export function getPublicClient() {
   return createPublicClient({
     chain: viemBscTestnet,
-    transport: http(BSC_TESTNET_PARAMS.rpcUrls[0]),
+    transport: fallback([
+      http(BSC_TESTNET_PARAMS.rpcUrls[0]),
+      http("https://data-seed-prebsc-1-s1.bnbchain.org:8545"),
+    ]),
   });
 }
 
@@ -140,6 +144,8 @@ export async function readAllMarkets(veilMarketAddress: Address): Promise<Market
         hasOutcome: boolean;
         totalBetCount: number;
         minBatchSize: number;
+        minBatchDuration: bigint;
+        batchOpenedAt: bigint;
         betsSinceSnapshot: number;
         lastSnapshotBetCount: number;
         snapshotPending: boolean;
@@ -173,6 +179,8 @@ export async function readAllMarkets(veilMarketAddress: Address): Promise<Market
       hasOutcome: mv.hasOutcome,
       totalBetCount: Number(mv.totalBetCount),
       minBatchSize: Number(mv.minBatchSize),
+      minBatchDuration: Number(mv.minBatchDuration),
+      batchOpenedAt: Number(mv.batchOpenedAt),
       betsSinceSnapshot: Number(mv.betsSinceSnapshot),
       lastSnapshotBetCount: Number(mv.lastSnapshotBetCount),
       snapshotPending: mv.snapshotPending,
@@ -218,9 +226,11 @@ export async function readMarketHistory(
 ): Promise<MarketHistory> {
   const client = getPublicClient();
   const latest = await client.getBlockNumber();
-  const lookback = 45000n; // ~15-30h on BSC Testnet (0.45-1.5s blocks)
-  const chunkSize = 15000n;
-  const startBlock = latest > lookback ? latest - lookback : 0n;
+  const chunkSize = 20000n;
+  // Scan from exact contract deployment block (or safe 100k fallback) so seeded trades never age out.
+  const deployStart = DEPLOY_BLOCK > 0 ? BigInt(DEPLOY_BLOCK) : 0n;
+  const fallbackStart = latest > 100000n ? latest - 100000n : 0n;
+  const startBlock = deployStart > 0n && latest - deployStart <= 300000n ? deployStart : fallbackStart;
   const mId = BigInt(marketId);
 
   const bets: MarketEventItem[] = [];
@@ -468,6 +478,7 @@ export async function txCreateMarket(
       resolutionTime: deadline,
       tailBuffer: duration <= 1800n ? 0n : 600n,
       minBatchSize: Math.max(3, params.minBatchSize),
+      minBatchDuration: duration <= 1800n ? 60n : 300n,
       resolutionType: isOracle ? 1 : 0,
       priceFeed: isOracle ? ADDRESSES.CHAINLINK_BNB_USD : zeroAddress,
       upperBounds,

@@ -1,4 +1,4 @@
-name: Contracts CI
+name: CI
 
 on:
   push:
@@ -8,7 +8,7 @@ on:
 
 jobs:
   hardhat-test:
-    name: Compile & Test Hardhat Contracts
+    name: Contracts — Compile & Test
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -32,3 +32,29 @@ jobs:
 
       - name: Run unit & FHEVM mock tests
         run: npx hardhat test
+
+  web-build:
+    name: Web — Typecheck & Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build production bundle
+        run: npm run build

@@ -134,9 +134,13 @@ export function MarketDetailPage({
   const selectedMult =
     snapTotal > 0n && selectedPool > 0n ? Number(snapTotal) / Number(selectedPool) : null;
 
+  const batchReadyAt = market.batchOpenedAt + market.minBatchDuration;
+  const batchWaitSec = isSim ? 0 : Math.max(0, batchReadyAt - nowSec);
   const canRevealBatch =
     market.snapshotPending ||
-    (market.status === "Open" && market.betsSinceSnapshot >= market.minBatchSize);
+    (market.status === "Open" &&
+      market.betsSinceSnapshot >= market.minBatchSize &&
+      batchWaitSec === 0);
 
   const isResolvable = nowSec >= market.resolutionTime || isSim;
   const needsGas = !isSim && connected && nativeBalance === 0n;
@@ -303,7 +307,11 @@ export function MarketDetailPage({
               <div className="stack-xs">
                 <h2 className="h-card">Outcomes &amp; batch odds</h2>
                 <span className="t-xs muted">
-                  Odds update every {market.minBatchSize} trades, so no single trade can be traced.
+                  Batch-sealed odds update after ≥{market.minBatchSize} trades
+                  {market.minBatchDuration > 0
+                    ? ` and ${Math.max(1, Math.round(market.minBatchDuration / 60))}m window`
+                    : ""}
+                  . Stronger with larger crowds.
                 </span>
               </div>
               <span className="t-xs mono muted">
@@ -407,7 +415,11 @@ export function MarketDetailPage({
                 onClick={() => onRevealBatchOdds(market.id)}
               >
                 <ArrowsClockwise size={13} />
-                {market.snapshotPending ? "Finish odds reveal" : "Reveal batch odds"}
+                {market.snapshotPending
+                  ? "Finish odds reveal"
+                  : batchWaitSec > 0 && market.betsSinceSnapshot >= market.minBatchSize
+                  ? `Batch window ${batchWaitSec}s`
+                  : "Reveal batch odds"}
               </button>
             </div>
 
@@ -801,8 +813,8 @@ export function MarketDetailPage({
                     </>
                   ) : (
                     <>
-                      Your choice and stake are encrypted inside your browser and written evenly
-                      across all {market.outcomes.length} outcome pools.
+                      Your choice and stake are encrypted inside your browser (takes ~15–30s on
+                      first trade) and written evenly across all {market.outcomes.length} slots.
                     </>
                   )}
                 </p>

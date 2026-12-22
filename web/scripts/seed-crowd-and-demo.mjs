@@ -165,6 +165,21 @@ async function main() {
   };
 
   const revealBatch = async (marketId) => {
+    const mv = await publicClient.readContract({
+      address: VEIL_ADDR,
+      abi: VEIL_ABI,
+      functionName: "getMarket",
+      args: [BigInt(marketId)],
+    });
+    const readyAt = BigInt(mv.batchOpenedAt) + BigInt(mv.minBatchDuration);
+    while (true) {
+      const blk = await publicClient.getBlock();
+      const waitRem = Number(readyAt - blk.timestamp);
+      if (waitRem <= 0) break;
+      console.log(`  m#${marketId}: waiting ${waitRem}s for minBatchDuration gate...`);
+      await sleep(Math.min(waitRem + 2, 15) * 1000);
+    }
+
     const reqTx = await wallet.writeContract({
       address: VEIL_ADDR,
       abi: VEIL_ABI,
@@ -237,6 +252,18 @@ async function main() {
         { outcome: 0, amount: 20_000000n },
       ],
     },
+    // Market #3: 3-outcome Chainlink Bracket (48h quick judge demo)
+    {
+      marketId: 3,
+      batch1: [
+        { outcome: 1, amount: 30_000000n },
+        { outcome: 2, amount: 15_000000n },
+        { outcome: 0, amount: 10_000000n },
+      ],
+      batch2: [
+        { outcome: 1, amount: 12_000000n },
+      ],
+    },
   ];
 
   const report = {};
@@ -280,6 +307,7 @@ async function main() {
           resolutionTime: deadline,
           tailBuffer: 0n,
           minBatchSize: 3,
+          minBatchDuration: 60n,
           resolutionType: 1, // ChainlinkBrackets
           priceFeed: CHAINLINK_BNB_USD,
           upperBounds: [420_00000000n, 460_00000000n],

@@ -19,6 +19,8 @@ export interface MarketData {
   hasOutcome: boolean;
   totalBetCount: number;
   minBatchSize: number;
+  minBatchDuration: number;
+  batchOpenedAt: number;
   betsSinceSnapshot: number;
   lastSnapshotBetCount: number;
   snapshotPending: boolean;

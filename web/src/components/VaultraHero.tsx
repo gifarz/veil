@@ -322,8 +322,8 @@ export function VaultraHero({
           </h1>
 
           <p className="v-hero-sub v-sub-entry">
-            Your choice, stake size, and payout stay encrypted onchain. Odds update every 3 trades,
-            so no single trade can be traced or copy traded.
+            Your choice, stake size, and payout stay encrypted onchain. Odds reveal only in
+            time- and count-gated batches so privacy strengthens with crowd size.
           </p>
 
           <div
@@ -431,7 +431,12 @@ export function VaultraHero({
                   {featuredMarket.totalBetCount} sealed trade(s)
                   {featuredTotal > 0n ? ` • ${formatUsdc(featuredTotal, 0)} cUSDC revealed` : ""}
                 </span>
-                <span>Odds update every {featuredMarket.minBatchSize} trades</span>
+                <span>
+                  Batch-sealed • ≥{featuredMarket.minBatchSize} trades
+                  {featuredMarket.minBatchDuration > 0
+                    ? ` & ${Math.max(1, Math.round(featuredMarket.minBatchDuration / 60))}m window`
+                    : ""}
+                </span>
               </div>
             </article>
           )}
